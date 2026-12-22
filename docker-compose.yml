@@ -1,0 +1,28 @@
+# xRouteGuard — RPKI CA + publication server.
+#   docker compose up -d
+# First start generates an admin password (see `docker compose logs xrouteguard`)
+# or set XR_ADMIN_PASSWORD below.
+services:
+  xrouteguard:
+    image: ghcr.io/xodotechnology/xrouteguard:latest
+    # build: .            # uncomment to build locally instead
+    restart: unless-stopped
+    ports:
+      - "8080:8080"   # UI + API + repository (HTTPS/RRDP)
+      - "9657:9657"   # Prometheus metrics
+    environment:
+      # XR_ADMIN_PASSWORD: change-me-please
+      # XR_REPO_HTTPS_BASE: https://rpki.example.com/rpki
+      # XR_REPO_RSYNC_BASE: rsync://rpki.example.com/rpki
+      # XR_TLS_CERT: /certs/fullchain.pem      # enable built-in TLS
+      # XR_TLS_KEY: /certs/privkey.pem
+      # XR_S3_BUCKET / XR_S3_ENDPOINT ... for remote publication & backups
+    volumes:
+      - xrouteguard-data:/home/xrouteguard/data
+      # - ./certs:/certs:ro
+    # Optional: publish the repository through a TLS-terminating proxy
+    # (Caddy/nginx) — recommended for production since RPKI objects embed
+    # https:// notify URIs.
+
+volumes:
+  xrouteguard-data:
