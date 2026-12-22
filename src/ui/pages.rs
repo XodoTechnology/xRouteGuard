@@ -167,6 +167,18 @@ struct ExView {
     parent_handle: String,
 }
 
+struct ReqView {
+    id: i64,
+    child_handle: String,
+    status: String,
+    badge: String,
+    has_cert: bool,
+    cert_serial: String,
+    resources: String,
+    created: String,
+    has_parent_response: bool,
+}
+
 struct ObjView {
     filename: String,
     kind: String,
@@ -285,6 +297,7 @@ struct CaPage<'a> {
     children: Vec<CaMini>,
     roas: Vec<RoaView>,
     ex: ExView,
+    requests: Vec<ReqView>,
     objects: Vec<ObjView>,
     suggestions: Vec<SuggView>,
     announcements: Vec<AnnView>,
@@ -447,6 +460,15 @@ pub fn router() -> Router<Arc<AppState>> {
             post(service_uri_form),
         )
         .route("/ui/cas/{handle}/exchange/issue", post(prov_issue_form))
+        .route(
+            "/ui/cas/{handle}/exchange/requests",
+            post(submit_child_request_form),
+        )
+        .route(
+            "/ui/exchange-requests/{id}/reject",
+            post(reject_request_form),
+        )
+        .route("/ui/exchange-requests/{id}/issue", post(issue_request_form))
         .route("/ui/cas/{handle}/roas", post(add_roa_form))
         .route("/ui/roas/{id}/delete", post(delete_roa_form))
         .route("/ui/audit", get(audit_page))
@@ -749,6 +771,44 @@ async fn ca_page(
         })
         .collect();
 
+    let requests = crate::ca::exchange_server::list_requests(&state, ca.id, None)
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let res = r
+                .requested_resources
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<crate::model::Resources>(s).ok());
+            let (a, v4, v6, _) = join_res(res.as_ref());
+            let mut parts = Vec::new();
+            if !a.is_empty() {
+                parts.push(format!("AS: {a}"));
+            }
+            if !v4.is_empty() {
+                parts.push(format!("v4: {v4}"));
+            }
+            if !v6.is_empty() {
+                parts.push(format!("v6: {v6}"));
+            }
+            ReqView {
+                id: r.id,
+                child_handle: r.child_handle.clone(),
+                status: r.status.clone(),
+                badge: match r.status.as_str() {
+                    "issued" => "b-active",
+                    "rejected" | "revoked" => "b-suspended",
+                    _ => "b-pending_parent",
+                }
+                .to_string(),
+                has_cert: r.cert_der.is_some(),
+                cert_serial: r.cert_serial.clone().unwrap_or_default(),
+                resources: parts.join("; "),
+                created: fmt_ts(r.created_at),
+                has_parent_response: r.parent_response_xml.is_some(),
+            }
+        })
+        .collect();
+
     render(&CaPage {
         user: &user.0.name,
         admin: user.0.is_admin(),
@@ -759,6 +819,7 @@ async fn ca_page(
         children,
         roas,
         ex: ex_view(&state, ca.id),
+        requests,
         objects,
         suggestions,
         announcements,
@@ -1012,6 +1073,94 @@ async fn prov_issue_form(
             redir_msg(&back, "certificate issued by parent").into_response()
         }
         Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+// ---- parent-side exchange (this CA as parent) ----
+
+async fn submit_child_request_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+    Form(form): Form<XmlForm>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}?tab=exchange");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    match crate::ca::exchange_server::handle_child_request(&state, ca.id, &form.xml, &user.0.name) {
+        Ok(req) => redir_msg(
+            &back,
+            &format!(
+                "child request #{} from {} accepted — parent_response ready",
+                req.id, req.child_handle
+            ),
+        )
+        .into_response(),
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RejectReqForm {
+    back: Option<String>,
+}
+
+async fn reject_request_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(id): Path<i64>,
+    Form(form): Form<RejectReqForm>,
+) -> Response {
+    let back = form.back.clone().unwrap_or_else(|| "/ui/cas".to_string());
+    match crate::ca::exchange_server::reject_request(&state, id, &user.0.name) {
+        Ok(_) => redir_msg(&back, "request rejected").into_response(),
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct IssueReqForm {
+    csr: String,
+    asn: String,
+    ipv4: String,
+    ipv6: String,
+    back: Option<String>,
+}
+
+async fn issue_request_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(id): Path<i64>,
+    Form(form): Form<IssueReqForm>,
+) -> Response {
+    let back = form.back.clone().unwrap_or_else(|| "/ui/cas".to_string());
+    let res = crate::model::Resources {
+        asn: parse_csv(&form.asn),
+        ipv4: parse_csv(&form.ipv4),
+        ipv6: parse_csv(&form.ipv6),
+    };
+    if res.is_empty() {
+        return redir_err(&back, "provide at least one resource to allocate").into_response();
+    }
+    let der = match decode_cert(&form.csr) {
+        Ok(d) => d,
+        Err(e) => return redir_err(&back, &e).into_response(),
+    };
+    match crate::ca::exchange_server::issue_request_cert(&state, id, &der, &res, &user.0.name) {
+        Ok(_) => {
+            kick_publish_parent(&state, id);
+            redir_msg(&back, "certificate issued; published to repository").into_response()
+        }
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+/// Mark the parent CA dirty after an exchange issuance.
+fn kick_publish_parent(state: &Arc<AppState>, request_id: i64) {
+    if let Ok(Some(req)) = state.storage.get_exchange_request(request_id) {
+        state.mark_dirty(req.parent_ca_id);
     }
 }
 

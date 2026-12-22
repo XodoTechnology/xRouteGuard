@@ -25,6 +25,8 @@ pub enum Error {
     Http(reqwest::Error),
     /// TOML parse failure.
     Toml(toml::de::Error),
+    /// RFC 6492 provisioning status code (parent-side error responses).
+    Provisioning(u64),
     /// Catch-all.
     Other(String),
 }
@@ -45,6 +47,7 @@ impl fmt::Display for Error {
             Error::Serde(e) => write!(f, "serde error: {e}"),
             Error::Http(e) => write!(f, "http error: {e}"),
             Error::Toml(e) => write!(f, "toml error: {e}"),
+            Error::Provisioning(c) => write!(f, "provisioning error {c}"),
             Error::Other(m) => write!(f, "{m}"),
         }
     }

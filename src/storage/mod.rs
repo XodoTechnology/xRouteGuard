@@ -82,6 +82,23 @@ CREATE TABLE IF NOT EXISTS exchange_state (
     updated_at INTEGER NOT NULL
 );
 
+-- Incoming child exchange requests (this instance acting as parent).
+CREATE TABLE IF NOT EXISTS exchange_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    parent_ca_id INTEGER NOT NULL REFERENCES cas(id) ON DELETE CASCADE,
+    child_handle TEXT NOT NULL,
+    child_idcert_der BLOB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    requested_resources TEXT,
+    csr_b64 TEXT,
+    cert_der BLOB,
+    cert_serial TEXT,
+    parent_response_xml BLOB,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_exreq_parent ON exchange_requests(parent_ca_id, status);
+
 CREATE TABLE IF NOT EXISTS repo_objects (
     ca_id INTEGER NOT NULL REFERENCES cas(id) ON DELETE CASCADE,
     uri TEXT NOT NULL,
@@ -176,6 +193,9 @@ impl Storage {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
+        // Lightweight column migrations (no-op if already present).
+        let _ =
+            conn.execute_batch("ALTER TABLE exchange_requests ADD COLUMN parent_response_xml BLOB");
         Ok(Storage {
             conn: Mutex::new(conn),
         })
@@ -186,6 +206,8 @@ impl Storage {
         let conn = Connection::open_in_memory()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
+        let _ =
+            conn.execute_batch("ALTER TABLE exchange_requests ADD COLUMN parent_response_xml BLOB");
         Ok(Storage {
             conn: Mutex::new(conn),
         })
@@ -598,6 +620,147 @@ impl Storage {
                     ex.parent_response_xml,
                     ex.service_uri,
                     ex.parent_idcert_der,
+                    now()
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    // ================= exchange requests (parent side) =================
+
+    pub fn insert_exchange_request(
+        &self,
+        parent_ca_id: i64,
+        child_handle: &str,
+        child_idcert_der: &[u8],
+    ) -> Result<i64> {
+        self.with_conn(|c| {
+            c.execute(
+                "INSERT INTO exchange_requests(parent_ca_id, child_handle,
+                    child_idcert_der, status, created_at, updated_at)
+                 VALUES(?1,?2,?3,'pending',?4,?4)",
+                params![parent_ca_id, child_handle, child_idcert_der, now()],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    pub fn get_exchange_request(&self, id: i64) -> Result<Option<ExchangeRequest>> {
+        self.with_conn(|c| {
+            c.query_row(
+                "SELECT id, parent_ca_id, child_handle, child_idcert_der, status,
+                    requested_resources, csr_b64, cert_der, cert_serial, parent_response_xml,
+                    created_at, updated_at
+                 FROM exchange_requests WHERE id=?1",
+                params![id],
+                exchange_request_row,
+            )
+            .optional()
+        })
+    }
+
+    pub fn list_exchange_requests(
+        &self,
+        parent_ca_id: i64,
+        status: Option<&str>,
+    ) -> Result<Vec<ExchangeRequest>> {
+        const COLS: &str = "id, parent_ca_id, child_handle, child_idcert_der, status,
+            requested_resources, csr_b64, cert_der, cert_serial, parent_response_xml,
+            created_at, updated_at";
+        self.with_conn(|c| {
+            let rows = match status {
+                Some(s) => {
+                    let mut stmt = c.prepare(&format!(
+                        "SELECT {COLS} FROM exchange_requests
+                         WHERE parent_ca_id=?1 AND status=?2 ORDER BY id"
+                    ))?;
+                    let v = stmt
+                        .query_map(params![parent_ca_id, s], exchange_request_row)?
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    v
+                }
+                None => {
+                    let mut stmt = c.prepare(&format!(
+                        "SELECT {COLS} FROM exchange_requests
+                         WHERE parent_ca_id=?1 ORDER BY id"
+                    ))?;
+                    let v = stmt
+                        .query_map(params![parent_ca_id], exchange_request_row)?
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    v
+                }
+            };
+            Ok(rows)
+        })
+    }
+
+    /// Find a request by parent + child handle, optionally filtered by status.
+    pub fn find_exchange_request(
+        &self,
+        parent_ca_id: i64,
+        child_handle: &str,
+        status: Option<&str>,
+    ) -> Result<Option<ExchangeRequest>> {
+        self.with_conn(|c| {
+            let sql = if status.is_some() {
+                "SELECT id, parent_ca_id, child_handle, child_idcert_der, status,
+                    requested_resources, csr_b64, cert_der, cert_serial, parent_response_xml,
+                    created_at, updated_at
+                 FROM exchange_requests
+                 WHERE parent_ca_id=?1 AND child_handle=?2 AND status=?3
+                 ORDER BY id DESC LIMIT 1"
+            } else {
+                "SELECT id, parent_ca_id, child_handle, child_idcert_der, status,
+                    requested_resources, csr_b64, cert_der, cert_serial, parent_response_xml,
+                    created_at, updated_at
+                 FROM exchange_requests
+                 WHERE parent_ca_id=?1 AND child_handle=?2
+                 ORDER BY id DESC LIMIT 1"
+            };
+            let mut stmt = c.prepare(sql)?;
+            let row = match status {
+                Some(s) => stmt
+                    .query_row(params![parent_ca_id, child_handle, s], exchange_request_row)
+                    .optional()?,
+                None => stmt
+                    .query_row(params![parent_ca_id, child_handle], exchange_request_row)
+                    .optional()?,
+            };
+            Ok(row)
+        })
+    }
+
+    /// Issued child certs for a parent (for publication + provisioning list).
+    pub fn list_issued_child_certs(&self, parent_ca_id: i64) -> Result<Vec<ExchangeRequest>> {
+        self.with_conn(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, parent_ca_id, child_handle, child_idcert_der, status,
+                    requested_resources, csr_b64, cert_der, cert_serial, parent_response_xml,
+                    created_at, updated_at
+                 FROM exchange_requests
+                 WHERE parent_ca_id=?1 AND status='issued' AND cert_der IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![parent_ca_id], exchange_request_row)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+        })
+    }
+
+    pub fn update_exchange_request(&self, req: &ExchangeRequest) -> Result<()> {
+        self.with_conn(|c| {
+            c.execute(
+                "UPDATE exchange_requests SET status=?2, requested_resources=?3,
+                    csr_b64=?4, cert_der=?5, cert_serial=?6,
+                    parent_response_xml=?7, updated_at=?8
+                 WHERE id=?1",
+                params![
+                    req.id,
+                    req.status,
+                    req.requested_resources,
+                    req.csr_b64,
+                    req.cert_der,
+                    req.cert_serial,
+                    req.parent_response_xml,
                     now()
                 ],
             )?;
@@ -1169,6 +1332,23 @@ fn roa_from_row(row: &Row) -> rusqlite::Result<Roa> {
     })
 }
 
+fn exchange_request_row(row: &Row) -> rusqlite::Result<ExchangeRequest> {
+    Ok(ExchangeRequest {
+        id: row.get(0)?,
+        parent_ca_id: row.get(1)?,
+        child_handle: row.get(2)?,
+        child_idcert_der: row.get(3)?,
+        status: row.get(4)?,
+        requested_resources: row.get(5)?,
+        csr_b64: row.get(6)?,
+        cert_der: row.get(7)?,
+        cert_serial: row.get(8)?,
+        parent_response_xml: row.get(9)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
+    })
+}
+
 /// Row types that don't fit the domain structs.
 #[derive(Clone, Debug)]
 pub struct KeyRow {
@@ -1186,6 +1366,30 @@ pub struct ExchangeState {
     pub parent_response_xml: Option<Vec<u8>>,
     pub service_uri: Option<String>,
     pub parent_idcert_der: Option<Vec<u8>>,
+}
+
+/// An incoming RFC 8183/6492 child request received by this instance
+/// acting as a parent CA.
+#[derive(Clone, Debug)]
+pub struct ExchangeRequest {
+    pub id: i64,
+    pub parent_ca_id: i64,
+    pub child_handle: String,
+    pub child_idcert_der: Vec<u8>,
+    /// pending | approved | rejected | issued | revoked
+    pub status: String,
+    /// JSON-encoded requested resources (optional).
+    pub requested_resources: Option<String>,
+    /// base64 DER of the child's CSR once received.
+    pub csr_b64: Option<String>,
+    /// DER of the issued child certificate.
+    pub cert_der: Option<Vec<u8>>,
+    /// Hex serial of the issued cert (for CRL revocation).
+    pub cert_serial: Option<String>,
+    /// RFC 8183 parent_response XML sent to the child.
+    pub parent_response_xml: Option<Vec<u8>>,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 #[derive(Clone, Debug)]

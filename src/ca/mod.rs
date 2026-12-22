@@ -2,6 +2,7 @@
 
 pub mod cert;
 pub mod exchange;
+pub mod exchange_server;
 pub mod resources;
 
 use crate::app::AppState;

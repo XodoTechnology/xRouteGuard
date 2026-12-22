@@ -229,6 +229,33 @@ pub fn router() -> Router<Arc<AppState>> {
             "/api/v1/cas/{handle}/exchange/provisioning/issue",
             post(prov_issue),
         )
+        .route(
+            "/api/v1/cas/{handle}/exchange/provisioning/revoke",
+            post(prov_revoke),
+        )
+        // parent-side exchange: incoming child requests + issuance
+        .route(
+            "/api/v1/cas/{handle}/exchange/requests",
+            get(list_exchange_requests).post(submit_child_request),
+        )
+        .route(
+            "/api/v1/exchange-requests/{id}/reject",
+            post(reject_exchange_request),
+        )
+        .route(
+            "/api/v1/exchange-requests/{id}/issue",
+            post(issue_exchange_request),
+        )
+        .route(
+            "/api/v1/exchange-requests/{id}/parent-response",
+            get(exchange_request_response),
+        )
+        .route(
+            "/api/v1/exchange-requests/{id}/cert",
+            get(exchange_request_cert),
+        )
+        // RFC 6492 provisioning endpoint (CMS-authenticated, no session)
+        .route("/api/v1/provisioning/{handle}", post(provisioning_endpoint))
         // ROAs
         .route("/api/v1/cas/{handle}/roas", get(list_roas).post(add_roa))
         .route("/api/v1/roas/{id}", delete(delete_roa))
@@ -568,6 +595,181 @@ async fn prov_issue(
         crate::ca::exchange::provisioning_issue(&state, ca.id, body.class_name, &user.name).await?;
     let _ = crate::publish::republish(&state, ca.id);
     ok(ca_json(&state, &ca))
+}
+
+async fn prov_revoke(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(handle): Path<String>,
+    Json(body): Json<ProvIssueBody>,
+) -> ApiResult<Json<Value>> {
+    let ca = state.ca_by_handle(&handle)?;
+    let ca = crate::ca::exchange::provisioning_revoke(&state, ca.id, body.class_name, &user.name)
+        .await?;
+    let _ = crate::publish::republish(&state, ca.id);
+    ok(ca_json(&state, &ca))
+}
+
+// ---- parent-side exchange ----
+
+#[derive(Deserialize)]
+struct ChildRequestBody {
+    xml: String,
+}
+
+/// Submit a remote child's RFC 8183 `child_request`; returns our
+/// `parent_response` XML.
+async fn submit_child_request(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(handle): Path<String>,
+    Json(body): Json<ChildRequestBody>,
+) -> ApiResult<Json<Value>> {
+    let ca = state.ca_by_handle(&handle)?;
+    let req =
+        crate::ca::exchange_server::handle_child_request(&state, ca.id, &body.xml, &user.name)?;
+    let xml = req
+        .parent_response_xml
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "request_id": req.id,
+        "parent_response_xml": xml,
+    })))
+}
+
+async fn list_exchange_requests(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(handle): Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let ca = state.ca_by_handle(&handle)?;
+    let status = q.get("status").map(String::as_str);
+    let reqs = crate::ca::exchange_server::list_requests(&state, ca.id, status)?;
+    Ok(Json(json!({
+        "requests": reqs.iter().map(exchange_request_json).collect::<Vec<_>>()
+    })))
+}
+
+fn exchange_request_json(r: &crate::storage::ExchangeRequest) -> Value {
+    let resources = r
+        .requested_resources
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    json!({
+        "id": r.id,
+        "child_handle": r.child_handle,
+        "status": r.status,
+        "has_cert": r.cert_der.is_some(),
+        "cert_serial": r.cert_serial,
+        "requested_resources": resources,
+        "has_parent_response": r.parent_response_xml.is_some(),
+        "created_at": r.created_at,
+        "updated_at": r.updated_at,
+    })
+}
+
+/// Download the stored RFC 8183 parent_response XML for a request.
+async fn exchange_request_response(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<i64>,
+) -> ApiResult<Response> {
+    let req = state
+        .storage
+        .get_exchange_request(id)?
+        .ok_or_else(|| Error::NotFound(format!("request {id} not found")))?;
+    let xml = req
+        .parent_response_xml
+        .ok_or_else(|| Error::NotFound("no parent response stored".into()))?;
+    Ok(([(header::CONTENT_TYPE, "application/xml")], xml).into_response())
+}
+
+/// Download the issued child certificate (DER).
+async fn exchange_request_cert(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<i64>,
+) -> ApiResult<Response> {
+    let req = state
+        .storage
+        .get_exchange_request(id)?
+        .ok_or_else(|| Error::NotFound(format!("request {id} not found")))?;
+    let der = req
+        .cert_der
+        .ok_or_else(|| Error::NotFound("no certificate issued yet".into()))?;
+    Ok(([(header::CONTENT_TYPE, "application/pkix-cert")], der).into_response())
+}
+
+async fn reject_exchange_request(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let req = crate::ca::exchange_server::reject_request(&state, id, &user.name)?;
+    ok(exchange_request_json(&req))
+}
+
+#[derive(Deserialize)]
+struct IssueRequestBody {
+    /// base64-encoded DER CSR from the child.
+    csr_b64: String,
+    /// Resources to allocate to the child.
+    resources: crate::model::Resources,
+}
+
+/// Issue a certificate for an exchange request (manual RFC 8183 flow).
+/// Returns the issued certificate as base64 DER.
+async fn issue_exchange_request(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Json(body): Json<IssueRequestBody>,
+) -> ApiResult<Json<Value>> {
+    use base64::Engine;
+    let csr_der = base64::engine::general_purpose::STANDARD
+        .decode(body.csr_b64.trim())
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "csr_b64 is not valid base64"))?;
+    let der = crate::ca::exchange_server::issue_request_cert(
+        &state,
+        id,
+        &csr_der,
+        &body.resources,
+        &user.name,
+    )?;
+    let _ = crate::publish::republish(&state, {
+        let req = state
+            .storage
+            .get_exchange_request(id)?
+            .ok_or_else(|| Error::NotFound("request gone".into()))?;
+        req.parent_ca_id
+    });
+    Ok(Json(json!({
+        "cert_b64": base64::engine::general_purpose::STANDARD.encode(&der),
+    })))
+}
+
+/// RFC 6492 provisioning endpoint — authenticated by the CMS signature,
+/// not by session/token.
+async fn provisioning_endpoint(
+    State(state): State<Arc<AppState>>,
+    Path(handle): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    match crate::ca::exchange_server::handle_provisioning(&state, &handle, &body).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "application/cms")], bytes).into_response(),
+        Err(e) => {
+            let status = match &e {
+                Error::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+                Error::BadRequest(_) => StatusCode::BAD_REQUEST,
+                Error::NotFound(_) => StatusCode::NOT_FOUND,
+                Error::Conflict(_) => StatusCode::CONFLICT,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            (status, e.to_string()).into_response()
+        }
+    }
 }
 
 // ---- ROAs ----

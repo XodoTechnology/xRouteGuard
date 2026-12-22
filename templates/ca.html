@@ -190,6 +190,55 @@
 </form>
 </div>
 {% endif %}
+
+{% if requests.len() > 0 || ca.has_cert %}
+<div class="card">
+<h2>Incoming child requests (parent role)</h2>
+<p class="muted small">Paste a remote child's RFC 8183 <code>child_request</code> XML. The generated <code>parent_response</code> is stored and downloadable per request.</p>
+<form method="post" action="/ui/cas/{{ ca.handle }}/exchange/requests">
+  <textarea name="xml" placeholder="&lt;?xml version=&quot;1.0&quot;?&gt;&lt;child_request ...&gt;"></textarea>
+  <div style="margin-top:10px"><button type="submit">Accept child request</button></div>
+</form>
+
+{% if requests.len() > 0 %}
+<table style="margin-top:14px">
+<thead><tr><th>#</th><th>Child</th><th>Status</th><th>Resources</th><th>Created</th><th></th></tr></thead>
+<tbody>
+{% for r in requests %}
+<tr>
+  <td>{{ r.id }}</td>
+  <td><code>{{ r.child_handle }}</code>{% if r.cert_serial.len() > 0 %}<br><span class="muted small mono">{{ r.cert_serial }}</span>{% endif %}</td>
+  <td><span class="badge {{ r.badge }}">{{ r.status }}</span></td>
+  <td class="small">{{ r.resources }}</td>
+  <td class="small muted">{{ r.created }}</td>
+  <td class="small" style="white-space:nowrap">
+    {% if r.has_parent_response %}<a href="/api/v1/exchange-requests/{{ r.id }}/parent-response">response</a>{% endif %}
+    {% if r.has_cert %}&nbsp;<a href="/api/v1/exchange-requests/{{ r.id }}/cert">cert</a>{% endif %}
+    {% if r.status == "pending" %}
+    &nbsp;<details style="display:inline"><summary class="btn ghost sm" style="display:inline">issue</summary>
+      <form method="post" action="/ui/exchange-requests/{{ r.id }}/issue" style="margin-top:8px">
+        <input type="hidden" name="back" value="/ui/cas/{{ ca.handle }}?tab=exchange">
+        <label class="small">CSR (PEM or base64 DER)</label>
+        <textarea name="csr" rows="3" placeholder="-----BEGIN CERTIFICATE REQUEST-----"></textarea>
+        <label class="small">AS numbers</label><input name="asn" type="text" placeholder="64500, 64510-64520">
+        <label class="small">IPv4 prefixes</label><input name="ipv4" type="text" placeholder="10.0.0.0/8">
+        <label class="small">IPv6 prefixes</label><input name="ipv6" type="text" placeholder="2001:db8::/32">
+        <div style="margin-top:8px"><button class="sm" type="submit">Issue certificate</button></div>
+      </form>
+    </details>
+    &nbsp;<form class="inline" method="post" action="/ui/exchange-requests/{{ r.id }}/reject" style="display:inline">
+      <input type="hidden" name="back" value="/ui/cas/{{ ca.handle }}?tab=exchange">
+      <button class="sm danger" type="submit">reject</button>
+    </form>
+    {% endif %}
+  </td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+</div>
+{% endif %}
 {% endif %}
 
 {% if tab == "repo" %}

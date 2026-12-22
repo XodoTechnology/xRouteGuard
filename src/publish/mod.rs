@@ -118,6 +118,19 @@ pub fn republish(state: &Arc<AppState>, ca_id: i64) -> Result<()> {
         }
     }
 
+    // --- externally-issued child certs (RFC 8183/6492 exchange requests) ---
+    for req in state.storage.list_issued_child_certs(ca_id)? {
+        if let Some(cder) = &req.cert_der {
+            let fname = crate::ca::exchange_server::child_cert_filename(&req);
+            files.push(RepoFile {
+                rel_path: fname.clone(),
+                uri: uri_string(&uris, &fname)?,
+                kind: "child_cert",
+                content: cder.clone(),
+            });
+        }
+    }
+
     // --- manifest.xml (covers everything except itself and ca.cer) ---
     let manifest_der = build_manifest(state, &ca, &uris, &parsed, key_id, &files)?;
     files.push(RepoFile {

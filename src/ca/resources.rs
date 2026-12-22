@@ -78,25 +78,49 @@ pub fn cert_resources(cert: &Cert) -> Resources {
     res
 }
 
-fn block_to_v4_string(b: &IpBlock) -> String {
+pub(crate) fn block_to_v4_string(b: &IpBlock) -> String {
     match b {
         IpBlock::Prefix(p) => format!("{}/{}", p.to_v4(), p.addr_len()),
         IpBlock::Range(r) => format!("{}-{}", r.min().to_v4(), r.max().to_v4()),
     }
 }
 
-fn block_to_v6_string(b: &IpBlock) -> String {
+pub(crate) fn block_to_v6_string(b: &IpBlock) -> String {
     match b {
         IpBlock::Prefix(p) => format!("{}/{}", p.to_v6(), p.addr_len()),
         IpBlock::Range(r) => format!("{}-{}", r.min().to_v6(), r.max().to_v6()),
     }
 }
 
-fn as_block_to_string(b: &AsBlock) -> String {
+pub(crate) fn as_block_to_string(b: &AsBlock) -> String {
     match b {
         AsBlock::Id(a) => a.into_u32().to_string(),
         AsBlock::Range(r) => format!("{}-{}", r.min().into_u32(), r.max().into_u32()),
     }
+}
+
+/// Convert an rpki [`ResourceSet`] into our textual [`Resources`].
+pub fn resource_set_to_resources(set: &rpki::repository::resources::ResourceSet) -> Resources {
+    let mut res = Resources::default();
+    for b in set.asn().iter() {
+        res.asn.push(as_block_to_string(&b));
+    }
+    for b in set.ipv4().iter() {
+        res.ipv4.push(block_to_v4_string(&b));
+    }
+    for b in set.ipv6().iter() {
+        res.ipv6.push(block_to_v6_string(&b));
+    }
+    res
+}
+
+/// Build an rpki [`ResourceSet`] from our textual [`Resources`].
+pub fn resources_to_set(res: &Resources) -> Result<rpki::repository::resources::ResourceSet> {
+    Ok(rpki::repository::resources::ResourceSet::new(
+        as_blocks(res)?,
+        rpki::repository::resources::Ipv4Blocks::from(v4_blocks(res)?),
+        rpki::repository::resources::Ipv6Blocks::from(v6_blocks(res)?),
+    ))
 }
 
 /// Check that a ROA (asn + prefixes) is fully covered by the given cert's

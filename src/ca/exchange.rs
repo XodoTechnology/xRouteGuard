@@ -22,7 +22,7 @@ use rpki::ca::idexchange::{
 };
 use rpki::ca::provisioning::{
     IssuanceRequest, IssuanceResponse, Message, Payload, ProvisioningCms, RequestResourceLimit,
-    ResourceClassName,
+    ResourceClassName, RevocationRequest,
 };
 use rpki::ca::publication::Base64;
 use rpki::repository::resources::{Ipv4Blocks, Ipv6Blocks};
@@ -45,7 +45,10 @@ pub struct ExchangeMeta {
 }
 
 /// Load the exchange row for a CA (or an empty default).
-fn load_exchange(state: &Arc<AppState>, ca_id: i64) -> Result<crate::storage::ExchangeState> {
+pub(crate) fn load_exchange(
+    state: &Arc<AppState>,
+    ca_id: i64,
+) -> Result<crate::storage::ExchangeState> {
     Ok(state
         .storage
         .get_exchange(ca_id)?
@@ -59,7 +62,7 @@ fn load_exchange(state: &Arc<AppState>, ca_id: i64) -> Result<crate::storage::Ex
         }))
 }
 
-fn save_exchange(
+pub(crate) fn save_exchange(
     state: &Arc<AppState>,
     ca_id: i64,
     ex: &crate::storage::ExchangeState,
@@ -393,6 +396,58 @@ pub async fn provisioning_issue(
     }
 }
 
+/// Send a `revoke` request for our issued certificate.
+pub async fn provisioning_revoke(
+    state: &Arc<AppState>,
+    ca_id: i64,
+    class_name: Option<String>,
+    user: &str,
+) -> Result<Ca> {
+    let ca = state.ca_by_id(ca_id)?;
+    let (service_uri, parent_pub) = provisioning_endpoint(state, &ca)?;
+
+    // The revocation key is the key identifier of our CA public key —
+    // the same identifier the parent recorded when issuing our cert.
+    let key_id = ca
+        .key_id
+        .ok_or_else(|| Error::Conflict("CA has no signing key".into()))?;
+    let pubkey = state.signer.public_key(key_id)?;
+    let key = pubkey.key_identifier();
+
+    let sender = SenderHandle::new(Arc::from(ca.handle.as_str()));
+    let recipient = recipient_handle(state, ca_id, &ca)?;
+    let cname = ResourceClassName::from(class_name.unwrap_or_else(|| "0".into()));
+    let req = RevocationRequest::new(cname, key);
+    let msg = Message::revoke(sender, recipient, req);
+    let cms = provisioning_cms(state, &ca, msg)?;
+
+    let resp_bytes = post_cms(state, &service_uri, &cms.to_bytes()).await?;
+    let resp = ProvisioningCms::decode(&resp_bytes)
+        .map_err(|e| Error::crypto(format!("bad revoke response: {e}")))?;
+    resp.validate(&parent_pub)
+        .map_err(|e| Error::crypto(format!("revoke response validation failed: {e}")))?;
+
+    match resp.into_message().into_payload() {
+        Payload::RevokeResponse(_) => {
+            state.audit(
+                Some(ca_id),
+                user,
+                "exchange.revoke",
+                "certificate revocation acknowledged by parent",
+            );
+            Ok(state.ca_by_id(ca_id)?)
+        }
+        Payload::ErrorResponse(e) => Err(Error::Conflict(format!(
+            "provisioning revoke failed {}: {}",
+            e.status(),
+            e.description()
+                .map(String::as_str)
+                .unwrap_or("no description")
+        ))),
+        _ => Err(Error::Crypto("unexpected revoke response type".into())),
+    }
+}
+
 fn provisioning_cms(state: &Arc<AppState>, ca: &Ca, msg: Message) -> Result<ProvisioningCms> {
     let id_key = ca
         .id_key_id
@@ -458,7 +513,10 @@ async fn post_cms(state: &Arc<AppState>, url: &str, body: &[u8]) -> Result<Vec<u
     Ok(resp.bytes().await?.to_vec())
 }
 
-fn apply_requested_to_limit(limit: &mut RequestResourceLimit, res: &Resources) -> Result<()> {
+pub(crate) fn apply_requested_to_limit(
+    limit: &mut RequestResourceLimit,
+    res: &Resources,
+) -> Result<()> {
     use rpki::repository::resources::{AsBlocksBuilder, IpBlocksBuilder};
     let mut asb = AsBlocksBuilder::new();
     for s in &res.asn {
