@@ -211,6 +211,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/cas", get(list_cas).post(create_ca))
         .route("/api/v1/cas/{handle}", get(get_ca).delete(delete_ca))
         .route("/api/v1/cas/{handle}/status", post(set_status))
+        .route("/api/v1/cas/{handle}/publish", post(publish_now))
         .route("/api/v1/cas/{handle}/bootstrap", post(bootstrap))
         .route("/api/v1/cas/{handle}/rebootstrap", post(rebootstrap))
         .route("/api/v1/cas/{handle}/reparent", post(reparent))
@@ -278,6 +279,7 @@ pub fn router() -> Router<Arc<AppState>> {
             get(bgp_announcements),
         )
         .route("/api/v1/cas/{handle}/bgp/suggestions", get(bgp_suggestions))
+        .route("/api/v1/rov", get(rov_check))
         // repo objects
         .route("/api/v1/cas/{handle}/repo/objects", get(repo_objects))
         // audit
@@ -495,6 +497,18 @@ async fn bootstrap(
     // Kick a publish right away.
     let _ = crate::publish::republish(&state, ca.id);
     ok(ca_json(&state, &ca))
+}
+
+/// Force an immediate repository republish (objects + RRDP + remote sync).
+async fn publish_now(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(handle): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let ca = state.ca_by_handle(&handle)?;
+    crate::publish::republish(&state, ca.id)?;
+    state.audit(Some(ca.id), &user.name, "ca.publish", "manual republish");
+    ok(json!({"published": true}))
 }
 
 async fn rebootstrap(
@@ -969,6 +983,7 @@ async fn bgp_announcements(
 ) -> ApiResult<Json<Value>> {
     let ca = state.ca_by_handle(&handle)?;
     let anns = crate::bgp::announcements(&state, ca.id, q.limit.unwrap_or(500))?;
+    let rov = crate::bgp::rov_map(&state, &anns)?;
     let v: Vec<Value> = anns
         .iter()
         .map(|a| {
@@ -977,6 +992,10 @@ async fn bgp_announcements(
                 "origin_asn": a.origin_asn, "peer": a.peer,
                 "first_seen": a.first_seen, "last_seen": a.last_seen,
                 "updates": a.updates,
+                "rov": rov
+                    .get(&(a.prefix.clone(), a.origin_asn))
+                    .map(|r| r.as_str())
+                    .unwrap_or("not-found"),
             })
         })
         .collect();
@@ -991,6 +1010,25 @@ async fn bgp_suggestions(
     let ca = state.ca_by_handle(&handle)?;
     let s = crate::bgp::suggestions(&state, ca.id)?;
     Ok(Json(json!({"suggestions": s})))
+}
+
+/// RPKI route-origin-validation check for a (prefix, origin ASN) pair.
+/// `GET /api/v1/rov?prefix=192.0.2.0/24&asn=64496` → {"rov":"valid"}
+#[derive(Deserialize)]
+struct RovQuery {
+    prefix: String,
+    asn: u32,
+}
+
+async fn rov_check(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Query(q): Query<RovQuery>,
+) -> ApiResult<Json<Value>> {
+    let r = crate::bgp::rov(&state, &q.prefix, q.asn)?;
+    Ok(Json(
+        json!({"prefix": q.prefix, "asn": q.asn, "rov": r.as_str()}),
+    ))
 }
 
 // ---- repo / audit / misc ----
@@ -1202,16 +1240,14 @@ async fn list_notifications(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
 ) -> ApiResult<Json<Value>> {
-    // Reuse undelivered + recent: simplest is a direct query via storage count;
-    // for the API we expose recent notifications from the notifications table.
-    let rows = state.storage.undelivered_notifications(100)?;
+    let rows = state.storage.recent_notifications(100)?;
     let v: Vec<Value> = rows
         .iter()
         .map(|n| {
             json!({
                 "id": n.id, "ts": n.ts, "kind": n.kind, "ca_id": n.ca_id,
                 "payload": serde_json::from_str::<Value>(&n.payload_json).unwrap_or(Value::Null),
-                "delivered": false,
+                "delivered": n.delivered,
             })
         })
         .collect();

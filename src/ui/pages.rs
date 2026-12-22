@@ -223,6 +223,7 @@ struct SuggView {
     seen: i64,
     last_seen: String,
     covered: bool,
+    rov: String,
 }
 
 struct AnnView {
@@ -232,6 +233,8 @@ struct AnnView {
     peer: String,
     last_seen: String,
     updates: i64,
+    rov: String,
+    withdrawn: bool,
 }
 
 struct AuditView {
@@ -354,6 +357,9 @@ struct CaPage<'a> {
     objects: Vec<ObjView>,
     suggestions: Vec<SuggView>,
     announcements: Vec<AnnView>,
+    rov_valid: usize,
+    rov_invalid: usize,
+    rov_unknown: usize,
     audit: Vec<AuditView>,
 }
 
@@ -383,6 +389,17 @@ struct AdminPage<'a> {
     backups: Vec<BackupView>,
     notifications: Vec<NotifView>,
     new_token: String,
+}
+
+#[derive(Template)]
+#[template(path = "help.html")]
+struct HelpPage<'a> {
+    user: &'a str,
+    avatar: String,
+    admin: bool,
+    msg: String,
+    err: String,
+    version: String,
 }
 
 // ================= helpers =================
@@ -532,6 +549,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/ui/cas/{handle}/rebootstrap", post(rebootstrap_form))
         .route("/ui/cas/{handle}/reparent", post(reparent_form))
         .route("/ui/cas/{handle}/status", post(status_form))
+        .route("/ui/cas/{handle}/publish", post(publish_now_form))
         .route("/ui/cas/{handle}/delete", post(delete_ca_form))
         .route("/ui/cas/{handle}/exchange/start", post(exchange_start))
         .route(
@@ -564,6 +582,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/ui/aspas/{id}/delete", post(delete_aspa_form))
         .route("/ui/audit", get(audit_page))
         .route("/ui/admin", get(admin_page))
+        .route("/ui/help", get(help_page))
         .route("/ui/admin/users", post(create_user_form))
         .route("/ui/admin/users/{id}/delete", post(delete_user_form))
         .route("/ui/admin/tokens", post(create_token_form))
@@ -893,21 +912,38 @@ async fn ca_page(
         })
         .collect();
 
-    let suggestions = crate::bgp::suggestions(&state, ca.id)
-        .unwrap_or_default()
+    let raw_anns = crate::bgp::announcements(&state, ca.id, 100).unwrap_or_default();
+    let suggs = crate::bgp::suggestions(&state, ca.id).unwrap_or_default();
+
+    // One ROA-index build for both tables.
+    let mut pairs: Vec<(String, u32)> = raw_anns
         .iter()
-        .map(|s| SuggView {
-            prefix: s.prefix.clone(),
-            asn: s.asn,
-            max_length: s.max_length.map(|m| m.to_string()).unwrap_or_default(),
-            seen: s.seen,
-            last_seen: fmt_ts(s.last_seen),
-            covered: s.covered,
+        .map(|a| (a.prefix.clone(), a.origin_asn))
+        .collect();
+    pairs.extend(suggs.iter().map(|s| (s.prefix.clone(), s.asn)));
+    let rov = crate::bgp::rov_pairs(&state, &pairs).unwrap_or_default();
+
+    let suggestions = suggs
+        .iter()
+        .map(|s| {
+            let r = rov
+                .get(&(s.prefix.clone(), s.asn))
+                .copied()
+                .unwrap_or(crate::bgp::Rov::NotFound);
+            SuggView {
+                prefix: s.prefix.clone(),
+                asn: s.asn,
+                max_length: s.max_length.map(|m| m.to_string()).unwrap_or_default(),
+                seen: s.seen,
+                last_seen: fmt_ts(s.last_seen),
+                // Already authorized by *some* CA's ROA → nothing to do.
+                covered: s.covered || r == crate::bgp::Rov::Valid,
+                rov: r.as_str().to_string(),
+            }
         })
         .collect();
 
-    let announcements = crate::bgp::announcements(&state, ca.id, 100)
-        .unwrap_or_default()
+    let announcements: Vec<AnnView> = raw_anns
         .iter()
         .map(|a| AnnView {
             prefix: a.prefix.clone(),
@@ -916,8 +952,20 @@ async fn ca_page(
             peer: a.peer.clone(),
             last_seen: fmt_ts(a.last_seen),
             updates: a.updates,
+            rov: rov
+                .get(&(a.prefix.clone(), a.origin_asn))
+                .copied()
+                .unwrap_or(crate::bgp::Rov::NotFound)
+                .as_str()
+                .to_string(),
+            // Most recent event for this prefix was a withdrawal.
+            withdrawn: a.last_withdrawn > a.last_seen,
         })
         .collect();
+
+    let rov_valid = announcements.iter().filter(|a| a.rov == "valid").count();
+    let rov_invalid = announcements.iter().filter(|a| a.rov == "invalid").count();
+    let rov_unknown = announcements.len() - rov_valid - rov_invalid;
 
     let audit = crate::audit::for_ca(&state.storage, ca.id, 100)
         .unwrap_or_default()
@@ -986,6 +1034,9 @@ async fn ca_page(
         objects,
         suggestions,
         announcements,
+        rov_valid,
+        rov_invalid,
+        rov_unknown,
         audit,
     })
     .into_response()
@@ -1076,6 +1127,24 @@ async fn status_form(
     match crate::ca::set_status(&state, ca.id, status, &user.0.name) {
         Ok(_) => redir_msg(&back, &format!("status → {}", status.as_str())).into_response(),
         Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+/// Manual republish trigger (the dirty-flag loop also republishes, this
+/// forces an immediate snapshot + remote sync).
+async fn publish_now_form(
+    State(state): State<Arc<AppState>>,
+    _user: UiUser,
+    Path(handle): Path<String>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    match crate::publish::republish(&state, ca.id) {
+        Ok(_) => redir_msg(&back, "repository republished").into_response(),
+        Err(e) => redir_err(&back, &format!("publish failed: {e}")).into_response(),
     }
 }
 
@@ -1684,6 +1753,22 @@ async fn admin_page(
         backups,
         notifications,
         new_token: q.token.unwrap_or_default(),
+    })
+    .into_response()
+}
+
+async fn help_page(
+    State(_state): State<Arc<AppState>>,
+    user: UiUser,
+    Query(q): Query<AdminQuery>,
+) -> Response {
+    render(&HelpPage {
+        user: &user.0.name,
+        avatar: avatar(&user.0.name),
+        admin: user.0.is_admin(),
+        msg: q.flash.msg(),
+        err: q.flash.err(),
+        version: crate::version::display(),
     })
     .into_response()
 }

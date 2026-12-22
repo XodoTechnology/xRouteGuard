@@ -38,10 +38,14 @@ ta_cert_days = 3650             # self-signed trust anchor validity
 ee_cert_hours = 168             # end-entity certs inside signed objects
 
 [bgp]
-# Collect BGP announcements from RIPE RIS Live for ROA suggestions.
-enabled = false
-# "asn" watches paths containing own_asns; "prefix" watches watch_prefixes.
-mode = "asn"
+# Collect BGP announcements from RIPE RIS Live.
+# mode "ca" (default): record every announcement whose prefix is covered by
+#   an active CA certificate — powers ROV status (valid/invalid/not-found)
+#   and hijack alerting. No extra config needed.
+# mode "asn": only paths containing own_asns; mode "prefix": only
+#   watch_prefixes — both still require CA-cert coverage.
+enabled = true
+mode = "ca"
 own_asns = []
 watch_prefixes = []
 ris_url = "wss://ris-live.ripe.net/v1/ws/"

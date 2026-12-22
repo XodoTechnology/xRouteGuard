@@ -56,7 +56,7 @@ document.getElementById('themebtn').addEventListener('click', function () {
   var el = document.documentElement;
   var next = el.dataset.theme === 'light' ? 'dark' : 'light';
   el.dataset.theme = next;
-  localStorage.setItem('xrg-theme', next);
+  try { localStorage.setItem('xrg-theme', next); } catch (e) {}
 });
 </script>
 </body>

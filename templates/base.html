@@ -28,6 +28,9 @@
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span class="lbl">Admin</span></a>
       {% endif %}
+      <a href="/ui/help">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
+        <span class="lbl">Help</span></a>
     </nav>
     <div class="sp"></div>
     <div class="v3-rail-foot">
@@ -59,10 +62,11 @@
       <span class="v3-wordmark"><span class="xr">xRoute</span><span class="gd">Guard</span><span class="three">.</span></span>
     </a>
     <nav>
-      <a href="/ui/" class="{% block nav_dash %}{% endblock %}">Dashboard</a>
-      <a href="/ui/cas" class="{% block nav_cas %}{% endblock %}">CAs</a>
-      <a href="/ui/audit" class="{% block nav_audit %}{% endblock %}">Audit</a>
-      {% if admin %}<a href="/ui/admin" class="{% block nav_admin %}{% endblock %}">Admin</a>{% endif %}
+      <a href="/ui/" data-nav="dash">Dashboard</a>
+      <a href="/ui/cas" data-nav="cas">CAs</a>
+      <a href="/ui/audit" data-nav="audit">Audit</a>
+      {% if admin %}<a href="/ui/admin" data-nav="admin">Admin</a>{% endif %}
+      <a href="/ui/help" data-nav="help">Help</a>
     </nav>
     <button class="v3-themebtn" id="themebtn2" title="Toggle theme" type="button">
       <svg class="ic-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -102,18 +106,24 @@ function xrgTheme(btn) {
   var el = document.documentElement;
   var next = el.dataset.theme === 'light' ? 'dark' : 'light';
   el.dataset.theme = next;
-  localStorage.setItem('xrg-theme', next);
+  try { localStorage.setItem('xrg-theme', next); } catch (e) {}
 }
 document.querySelectorAll('.v3-themebtn').forEach(function (b) {
   b.addEventListener('click', function () { xrgTheme(b); });
 });
 (function () {
+  // Mirror the sidebar's active nav item into the mobile topbar.
+  var on = document.querySelector('.v3-rail nav a.on');
+  if (on) {
+    var tb = document.querySelector('.v3-topbar nav a[href="' + on.getAttribute('href') + '"]');
+    if (tb) tb.classList.add('on');
+  }
   var rail = document.getElementById('rail');
   var btn = document.getElementById('railcollapse');
-  if (localStorage.getItem('xrg-rail') === 'min') rail.classList.add('min');
+  try { if (localStorage.getItem('xrg-rail') === 'min') rail.classList.add('min'); } catch (e) {}
   btn.addEventListener('click', function () {
     rail.classList.toggle('min');
-    localStorage.setItem('xrg-rail', rail.classList.contains('min') ? 'min' : 'full');
+    try { localStorage.setItem('xrg-rail', rail.classList.contains('min') ? 'min' : 'full'); } catch (e) {}
   });
 })();
 </script>

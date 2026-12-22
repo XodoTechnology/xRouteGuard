@@ -206,6 +206,8 @@ pub struct BgpAnnouncement {
     pub peer: String,
     pub first_seen: i64,
     pub last_seen: i64,
+    /// Last time a withdrawal for this prefix was observed (0 = never).
+    pub last_withdrawn: i64,
     pub updates: i64,
 }
 

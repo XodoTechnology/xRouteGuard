@@ -38,8 +38,11 @@ through a web UI, REST API and Prometheus metrics.
   audit log
 - **REST API** — `/api/v1` covering CAs, ROAs, exchange, BGP, repo objects,
   backups, notifications, users and tokens; Bearer-token and session auth
-- **BGP sync** — RIPE RIS Live websocket collector with client-side
-  filtering; ROA suggestions computed from observed announcements
+- **BGP sync + ROV** — RIPE RIS Live websocket collector (on by default,
+  `ca` mode records every announcement of a CA-covered prefix, any origin);
+  per-announcement RPKI route-origin-validation status
+  (valid / invalid / not-found), ROA suggestions, and `bgp.invalid_rov`
+  webhook alerts when an unauthorized origin announces a covered prefix
 - **Backups** — scheduled snapshots (SQLite `VACUUM INTO` + repository
   tarball, optional AES-256-GCM encryption) to local disk and/or S3
   (including S3-compatible stores like MinIO); retention pruning;
@@ -87,21 +90,28 @@ URIs are baked into certificates and manifests.
 3. Add ROAs under the CA's ROAs tab. The publish loop picks up changes
    automatically (15 s) and serves them under `/rpki/{handle}/`.
 
-### Docker
+### Install
+
+See **[docs/INSTALL.md](docs/INSTALL.md)** for the full guide. Quickest
+options:
 
 ```sh
-docker build -t xrouteguard .
+# bare metal (downloads release binary + systemd unit)
+curl -fsSL https://raw.githubusercontent.com/XodoTechnology/xRouteGuard/main/install.sh | sudo bash
+
+# docker
 docker run -d --name xrouteguard \
   -p 8080:8080 -p 9657:9657 \
-  -v xrg-data:/home/xrouteguard/data \
+  -v xrouteguard-data:/home/xrouteguard/data \
   -e XR_ADMIN_PASSWORD=secret \
   -e XR_REPO_HTTPS_BASE=https://rpki.example.com/rpki \
   -e XR_REPO_RSYNC_BASE=rsync://rpki.example.com/rpki \
-  xrouteguard
+  ghcr.io/xodotechnology/xrouteguard:latest
 ```
 
-Mount a config over `/etc/xrouteguard/xrouteguard.toml` for anything
-beyond env vars.
+Or `docker compose up -d` with the included `docker-compose.yml`, or
+`docker build -t xrouteguard .` to build locally. Mount a config over
+`/etc/xrouteguard/xrouteguard.toml` for anything beyond env vars.
 
 ### CLI
 
@@ -122,7 +132,7 @@ overridden with `XR_*` environment variables. Highlights:
 |---|---|
 | `repo_https_base` / `repo_rsync_base` | Public URIs embedded in certs, manifests, RRDP |
 | `tls_cert` / `tls_key` | Optional built-in TLS (PEM); otherwise use a reverse proxy |
-| `[bgp]` | RIPE RIS Live collection for ROA suggestions |
+| `[bgp]` | RIS Live feed: mode `ca`/`asn`/`prefix`, ROV + hijack alerts |
 | `[notify]` | Webhook URL for events + cert-expiry warnings |
 | `[backup]` | Schedule, destinations (`local`, `s3`), retention, encryption |
 | `[publish]` | Optional S3 mirror of published repositories (`s3_bucket`, …) |
@@ -174,8 +184,10 @@ GET    /api/v1/cas/{h}/exchange/requests list incoming requests
 POST   /api/v1/exchange-requests/{id}/{issue,reject}
 GET    /api/v1/exchange-requests/{id}/{parent-response,cert}
 POST   /api/v1/provisioning/{handle}     RFC 6492 CMS endpoint (children)
-GET    /api/v1/cas/{h}/bgp/announcements BGP view for the CA's resources
+GET    /api/v1/cas/{h}/bgp/announcements BGP view + ROV status per announcement
 GET    /api/v1/cas/{h}/bgp/suggestions   ROA suggestions from BGP data
+GET    /api/v1/rov?prefix=&asn=          RPKI route-origin-validation check
+POST   /api/v1/cas/{h}/publish           force repository republish
 GET    /api/v1/cas/{h}/repo/objects      published objects + hashes
 GET    /api/v1/backups                   backup history
 POST   /api/v1/backups/run               run a backup now (admin)

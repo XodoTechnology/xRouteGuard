@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS bgp_announcements (
     peer TEXT NOT NULL DEFAULT '',
     first_seen INTEGER NOT NULL,
     last_seen INTEGER NOT NULL,
+    last_withdrawn INTEGER NOT NULL DEFAULT 0,
     updates INTEGER NOT NULL DEFAULT 1,
     UNIQUE(ca_id, prefix, as_path)
 );
@@ -215,6 +216,9 @@ impl Storage {
         // Lightweight column migrations (no-op if already present).
         let _ =
             conn.execute_batch("ALTER TABLE exchange_requests ADD COLUMN parent_response_xml BLOB");
+        let _ = conn.execute_batch(
+            "ALTER TABLE bgp_announcements ADD COLUMN last_withdrawn INTEGER NOT NULL DEFAULT 0",
+        );
         Ok(Storage {
             conn: Mutex::new(conn),
         })
@@ -227,6 +231,9 @@ impl Storage {
         conn.execute_batch(SCHEMA)?;
         let _ =
             conn.execute_batch("ALTER TABLE exchange_requests ADD COLUMN parent_response_xml BLOB");
+        let _ = conn.execute_batch(
+            "ALTER TABLE bgp_announcements ADD COLUMN last_withdrawn INTEGER NOT NULL DEFAULT 0",
+        );
         Ok(Storage {
             conn: Mutex::new(conn),
         })
@@ -618,6 +625,12 @@ impl Storage {
                     last_seen=excluded.last_seen, updates=updates+1",
                 params![ca_id, prefix, as_path, origin_asn, peer, t],
             )?;
+            // A fresh announcement clears any stale withdrawal mark.
+            c.execute(
+                "UPDATE bgp_announcements SET last_withdrawn=0
+                 WHERE ca_id=?1 AND prefix=?2 AND as_path=?3",
+                params![ca_id, prefix, as_path],
+            )?;
             Ok(())
         })
     }
@@ -626,7 +639,7 @@ impl Storage {
         self.with_conn(|c| {
             let mut stmt = c.prepare(
                 "SELECT id, ca_id, prefix, as_path, origin_asn, peer,
-                    first_seen, last_seen, updates
+                    first_seen, last_seen, last_withdrawn, updates
                  FROM bgp_announcements WHERE ca_id=?1
                  ORDER BY last_seen DESC LIMIT ?2",
             )?;
@@ -641,7 +654,8 @@ impl Storage {
                         peer: r.get(5)?,
                         first_seen: r.get(6)?,
                         last_seen: r.get(7)?,
-                        updates: r.get(8)?,
+                        last_withdrawn: r.get(8)?,
+                        updates: r.get(9)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -666,6 +680,29 @@ impl Storage {
                 params![ca_id],
             )?;
             Ok(())
+        })
+    }
+
+    /// Mark all announcements of `prefix` under `ca_id` as withdrawn at `ts`.
+    pub fn mark_withdrawn(&self, ca_id: i64, prefix: &str, ts: i64) -> Result<usize> {
+        self.with_conn(|c| {
+            c.execute(
+                "UPDATE bgp_announcements SET last_withdrawn=?3
+                 WHERE ca_id=?1 AND prefix=?2",
+                params![ca_id, prefix, ts],
+            )
+        })
+    }
+
+    /// Keep only the `keep` most recently seen announcements for a CA.
+    pub fn prune_announcements(&self, ca_id: i64, keep: i64) -> Result<usize> {
+        self.with_conn(|c| {
+            c.execute(
+                "DELETE FROM bgp_announcements WHERE ca_id=?1 AND id NOT IN (
+                    SELECT id FROM bgp_announcements WHERE ca_id=?1
+                    ORDER BY last_seen DESC LIMIT ?2)",
+                params![ca_id, keep],
+            )
         })
     }
 
@@ -1258,11 +1295,11 @@ impl Storage {
         })
     }
 
-    /// Recent notifications regardless of delivery state (UI).
+    /// Recent notifications regardless of delivery state (UI/API).
     pub fn recent_notifications(&self, limit: i64) -> Result<Vec<NotificationRow>> {
         self.with_conn(|c| {
             let mut stmt = c.prepare(
-                "SELECT id, ts, kind, ca_id, payload_json FROM notifications
+                "SELECT id, ts, kind, ca_id, payload_json, delivered FROM notifications
                  ORDER BY ts DESC LIMIT ?1",
             )?;
             let rows = stmt
@@ -1273,6 +1310,7 @@ impl Storage {
                         kind: r.get(2)?,
                         ca_id: r.get(3)?,
                         payload_json: r.get(4)?,
+                        delivered: r.get(5)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1283,7 +1321,7 @@ impl Storage {
     pub fn undelivered_notifications(&self, limit: i64) -> Result<Vec<NotificationRow>> {
         self.with_conn(|c| {
             let mut stmt = c.prepare(
-                "SELECT id, ts, kind, ca_id, payload_json FROM notifications
+                "SELECT id, ts, kind, ca_id, payload_json, delivered FROM notifications
                  WHERE delivered=0 ORDER BY ts LIMIT ?1",
             )?;
             let rows = stmt
@@ -1294,6 +1332,7 @@ impl Storage {
                         kind: r.get(2)?,
                         ca_id: r.get(3)?,
                         payload_json: r.get(4)?,
+                        delivered: r.get(5)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1603,6 +1642,7 @@ pub struct NotificationRow {
     pub kind: String,
     pub ca_id: Option<i64>,
     pub payload_json: String,
+    pub delivered: bool,
 }
 
 #[derive(Clone, Debug)]

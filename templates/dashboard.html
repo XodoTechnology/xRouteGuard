@@ -15,7 +15,13 @@
   <div class="stat"><div class="n">{{ pending_requests }}</div><div class="l">Pending requests</div></div>
   <div class="stat"><div class="n">{{ anns_total }}</div><div class="l">BGP announcements</div></div>
   <div class="stat"><div class="n">{{ uptime }}</div><div class="l">Uptime</div></div>
-  <div class="stat"><div class="n small"><a href="{{ repo_base }}/" target="_blank"><code>{{ repo_base }}</code></a></div><div class="l">Repo base</div></div>
+</div>
+
+<div class="card repobar">
+  <span class="repobar-l">Repo base</span>
+  <a class="repobar-v" href="{{ repo_base }}/" target="_blank"><code>{{ repo_base }}</code></a>
+  <button class="copybtn" onclick="xrgCopy(this, '{{ repo_base }}')">copy</button>
+  <span class="muted small repobar-hint">validators fetch manifests, ROAs and ASPAs from this URL</span>
 </div>
 
 <h2>CAs</h2>

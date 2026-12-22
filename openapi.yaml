@@ -646,9 +646,9 @@ paths:
     parameters: [{ $ref: '#/components/parameters/Handle' }]
     get:
       tags: [bgp]
-      summary: BGP announcements covering CA resources
+      summary: BGP announcements covering CA resources (with ROV status)
       responses:
-        '200': { description: Announcements }
+        '200': { description: Announcements incl. `rov` field (valid|invalid|not-found) }
 
   /api/v1/cas/{handle}/bgp/suggestions:
     parameters: [{ $ref: '#/components/parameters/Handle' }]
@@ -657,6 +657,44 @@ paths:
       summary: ROA suggestions derived from BGP data
       responses:
         '200': { description: Suggested ROAs }
+
+  /api/v1/rov:
+    get:
+      tags: [bgp]
+      summary: RPKI route-origin-validation check
+      description: >-
+        Validates a (prefix, origin ASN) pair against all published ROAs.
+        Returns `valid` (a ROA authorizes it), `invalid` (ROAs cover the
+        prefix within maxLength but authorize a different ASN) or
+        `not-found` (no ROA covers it).
+      parameters:
+        - name: prefix
+          in: query
+          required: true
+          schema: { type: string, example: '192.0.2.0/24' }
+        - name: asn
+          in: query
+          required: true
+          schema: { type: integer, example: 64496 }
+      responses:
+        '200':
+          description: ROV verdict
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  prefix: { type: string }
+                  asn: { type: integer }
+                  rov: { type: string, enum: [valid, invalid, not-found] }
+
+  /api/v1/cas/{handle}/publish:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [cas]
+      summary: Force an immediate repository republish
+      responses:
+        '200': { description: '{"published": true}' }
 
   # ---------- Repository ----------
   /api/v1/cas/{handle}/repo/objects:
@@ -781,9 +819,9 @@ paths:
   /api/v1/notifications:
     get:
       tags: [admin]
-      summary: Undelivered notifications
+      summary: Recent notifications (all kinds incl. bgp.invalid_rov)
       responses:
-        '200': { description: Notifications }
+        '200': { description: 'Notifications with `delivered` flag' }
 
   /api/v1/notifications/test:
     post:

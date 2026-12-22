@@ -209,8 +209,8 @@ impl Default for Config {
 impl Default for BgpConfig {
     fn default() -> Self {
         BgpConfig {
-            enabled: false,
-            mode: "asn".to_string(),
+            enabled: true,
+            mode: "ca".to_string(),
             own_asns: Vec::new(),
             watch_prefixes: Vec::new(),
             ris_url: "wss://ris-live.ripe.net/v1/ws/".to_string(),

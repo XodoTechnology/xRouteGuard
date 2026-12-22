@@ -31,8 +31,13 @@
         <span class="k">Dirty</span><span class="v">{{ ca.dirty }}</span>
         <span class="k">Updated</span><span class="v muted small">{{ ca.updated }}</span>
       </div>
-      <div style="margin-top:12px">
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
         <a class="btn sm ghost" href="/api/v1/cas/{{ ca.handle }}/cert">Download certificate (DER)</a>
+        {% if ca.has_cert %}
+        <form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/publish">
+          <button class="sm ghost">Publish now</button>
+        </form>
+        {% endif %}
       </div>
     {% else %}
       <div class="muted">No certificate yet.</div>
@@ -231,6 +236,9 @@
   &nbsp;<a class="btn ghost sm" href="/ui/cas/{{ ca.handle }}/exchange/child-request">Download child_request.xml</a>
   &nbsp;<a class="btn ghost sm" href="/ui/cas/{{ ca.handle }}/exchange/csr">Download CSR</a>
 {% endif %}
+{% if ca.parent_kind == "manual" %}
+<p class="muted small" style="margin-top:10px"><strong>RIR / out-of-band parent</strong> (ARIN, RIPE NCC, APNIC, LACNIC, AFRINIC): start the exchange, download the CSR above and submit it through your RIR's resource-certification process. When they return a signed certificate, paste it into <em>Import signed certificate</em> below — no parent_response XML is needed for this flow.</p>
+{% endif %}
 </div>
 
 <div class="card">
@@ -242,7 +250,7 @@
       <select name="parent_kind">
         <option value="local">local (CA on this instance)</option>
         <option value="provisioning">provisioning (RFC 6492)</option>
-        <option value="manual">manual (RFC 8183)</option>
+        <option value="manual">manual / RIR (out-of-band cert)</option>
       </select></div>
     <div class="field"><label>Parent CA (local only)</label>
       <select name="parent_ca_id">
@@ -388,7 +396,8 @@
   <td class="mono">{{ s.max_length }}</td>
   <td class="mono">{{ s.seen }}</td>
   <td class="muted small">{{ s.last_seen }}</td>
-  <td>{% if s.covered %}<span class="badge b-active">covered</span>{% else %}<span class="badge b-pending_parent">missing</span>{% endif %}</td>
+  <td>{% if s.covered %}<span class="badge b-active">covered</span>{% else %}<span class="badge b-pending_parent">missing</span>{% endif %}
+      <span class="badge rov-{{ s.rov }}">{{ s.rov }}</span></td>
   <td>{% if s.covered %}{% else %}
     <form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/roas">
       <input type="hidden" name="asn" value="{{ s.asn }}">
@@ -403,14 +412,23 @@
 </div>
 <div class="card">
 <h2>Recent announcements</h2>
-{% if announcements.is_empty() %}<div class="muted">None yet.</div>{% endif %}
+{% if announcements.is_empty() %}<div class="muted">None yet.</div>{% else %}
+<p class="muted small">
+  <span class="badge rov-valid">{{ rov_valid }} valid</span>
+  <span class="badge rov-invalid">{{ rov_invalid }} invalid</span>
+  <span class="badge rov-not-found">{{ rov_unknown }} not-found</span>
+  <span class="muted">— RPKI route-origin-validation against all published ROAs</span>
+</p>
 <table>
+<tr><th>Prefix</th><th>Origin</th><th>AS path</th><th>Peer</th><th>ROV</th><th>Last seen</th><th>×</th></tr>
 {% for a in announcements %}
 <tr><td class="mono">{{ a.prefix }}</td><td class="mono">AS{{ a.origin_asn }}</td>
     <td class="mono small muted">{{ a.as_path }}</td><td class="muted small">{{ a.peer }}</td>
+    <td>{% if a.withdrawn %}<span class="badge b-suspended">withdrawn</span>{% else %}<span class="badge rov-{{ a.rov }}">{{ a.rov }}</span>{% endif %}</td>
     <td class="muted small">{{ a.last_seen }}</td><td class="mono">×{{ a.updates }}</td></tr>
 {% endfor %}
 </table>
+{% endif %}
 </div>
 {% endif %}
 

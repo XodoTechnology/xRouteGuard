@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Help — xRouteGuard{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1 style="margin:0">Help &amp; Guide</h1>
+  <a class="btn ghost sm" href="/api/docs" target="_blank">API docs ↗</a>
+</div>
+<p class="muted" style="margin-top:8px;max-width:720px">
+  xRouteGuard is a self-hosted RPKI Certificate Authority and publication server —
+  a Krill alternative. It issues resource certificates, manages ROAs and ASPAs,
+  runs the parent/child exchange protocols, and serves the RPKI repository that
+  validators (Routinator, OctoRPKI) consume.
+</p>
+
+<div class="grid" style="margin-top:18px">
+  <div class="card">
+    <h2>Core concepts</h2>
+    <div class="kv">
+      <span class="k">Trust anchor</span>
+      <span class="v">A self-signed CA (<code>parent_kind=self_signed</code>) that anchors your RPKI island. Bootstrap it with the AS numbers and IP prefixes you intend to authorize.</span>
+      <span class="k">CA hierarchy</span>
+      <span class="v">CAs can be nested to any depth. A child gets its certificate from a <b>local</b> parent (another CA on this instance), a <b>manual</b> RFC 8183 exchange, or a <b>provisioning</b> RFC 6492 endpoint.</span>
+      <span class="k">ROA</span>
+      <span class="v">Route Origin Authorization — authorizes an origin AS for prefixes. Signed by an EE certificate under your CA. Validators use ROAs for route-origin validation (ROV).</span>
+      <span class="k">ASPA</span>
+      <span class="v">Autonomous System Provider Authorization (RFC 6493) — declares which upstream providers an AS may use. Published as <code>aspa-*.asa</code>.</span>
+      <span class="k">Repository</span>
+      <span class="v">Each CA publishes <code>ca.cer</code>, <code>crl.der</code>, ROAs, ASPAs and <code>manifest.xml</code> under its rsync/HTTPS base. RRDP (RFC 8182) delta/snapshot files live under <code>rrdp/</code>.</span>
+      <span class="k">RTR</span>
+      <span class="v">The RTR endpoints (<code>/api/notify</code>, <code>/api/list</code>, <code>/api/delta</code>) stream VRPs — ROAs plus ASPAs in RFC 8897 format — to validators over HTTPS+JSON (RFC 8210).</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Common tasks</h2>
+    <h3>Create a trust anchor</h3>
+    <p class="small muted">CAs → New CA → parent kind <code>self_signed</code> → open the CA → Exchange tab → enter resources → Bootstrap.</p>
+    <h3>Add a local child CA</h3>
+    <p class="small muted">CAs → New CA → parent kind <code>local</code>, pick the parent → Exchange tab → Start exchange with the resources to allocate. The certificate is issued immediately.</p>
+    <h3>Join an external parent</h3>
+    <p class="small muted"><b>Manual (RFC 8183):</b> parent kind <code>manual</code> → Start exchange → download <code>child_request.xml</code>, send it to your parent → import their <code>parent_response</code> → download the CSR → parent signs it → import the certificate.<br>
+    <b>Provisioning (RFC 6492):</b> parent kind <code>provisioning</code> → set the service URI → Start exchange → Request certificate.<br>
+    <b>RIR (ARIN / RIPE NCC / APNIC / LACNIC / AFRINIC):</b> parent kind <code>manual</code> → Start exchange → download the <b>CSR</b> (no parent_response needed) → submit it via your RIR's resource-certification portal/API → import the signed certificate. The cert's resources become this CA's allocation automatically.</p>
+    <h3>Authorize routes</h3>
+    <p class="small muted">CA → ROAs tab → add origin ASN + prefixes (must be inside the CA's certificate resources). The BGP tab suggests ROAs from live RIPE RIS announcements when the collector is enabled.</p>
+    <h3>Re-parent a CA</h3>
+    <p class="small muted">CA → Exchange tab → Change parent. The old provisioning certificate is revoked best-effort; local parents issue a new certificate immediately; manual parents restart the RFC 8183 flow.</p>
+    <h3>Backups</h3>
+    <p class="small muted">Admin → Backups. Snapshots the SQLite DB + repository to local disk and/or S3 (<code>[backup.s3]</code>). Scheduled runs plus on-demand; restore via <code>xrouteguard restore</code>.</p>
+    <h3>Notifications</h3>
+    <p class="small muted">Admin → Notifications. Webhook endpoints receive JSON events (CA lifecycle, ROA/ASPA changes, exchange, cert expiry warnings, test pings).</p>
+  </div>
+</div>
+
+<div class="grid" style="margin-top:14px">
+  <div class="card">
+    <h2>Repository &amp; validator setup</h2>
+    <div class="kv">
+      <span class="k">rsync://</span>
+      <span class="v">Serve the repository directory with any rsync daemon (<code>examples/rsyncd.conf</code>) or oc-rsync — xRouteGuard does not implement the rsync wire protocol itself.</span>
+      <span class="k">https://</span>
+      <span class="v">Built-in TLS via <code>tls_cert</code>/<code>tls_key</code>, or terminate TLS at a reverse proxy. Repo objects are served with correct content types.</span>
+      <span class="k">RRDP</span>
+      <span class="v">RFC 8182 snapshot/delta/notification under <code>{base}/rrdp/</code> — preferred by modern validators; works over plain HTTPS without rsync.</span>
+      <span class="k">Remote publish</span>
+      <span class="v"><code>[publish]</code> mirrors each CA's whole repo (objects + rrdp/) to S3/MinIO after every republish — point a CDN or validator at the bucket.</span>
+      <span class="k">RTR</span>
+      <span class="v">Point Routinator/OctoRPKI at <code>{base}/api/notify</code> (HTTPS). VRPs update on every ROA/ASPA change; serials persist across restarts.</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Operations</h2>
+    <div class="kv">
+      <span class="k">Metrics</span>
+      <span class="v">Prometheus endpoint on <code>metrics_addr</code> (default :9657) — CA statuses, ROA/ASPA counts, publish stats, HTTP counters, version gauge.</span>
+      <span class="k">Audit log</span>
+      <span class="v">Audit tab per CA + global Audit page — every mutation recorded with user, action and timestamp.</span>
+      <span class="k">API tokens</span>
+      <span class="v">Admin → Tokens. Bearer tokens for automation; sessions for the UI. Both appear in the audit log.</span>
+      <span class="k">Signing backend</span>
+      <span class="v"><code>[signer] backend="command"</code> delegates keygen/sign/delete to an external helper (HSM, PKCS#11, cloud KMS) — see <code>examples/signer-command.sh</code>.</span>
+      <span class="k">CLI</span>
+      <span class="v"><code>xrouteguard serve|backup|restore|create-admin|version</code>. Version output includes the git SHA and dirty flag.</span>
+      <span class="k">Config</span>
+      <span class="v"><code>xrouteguard.toml</code> — see <code>xrouteguard.example.toml</code> for every option (TLS, publish, backup, signer, BGP collector, notifications).</span>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Resource rules</h2>
+  <p class="small muted">
+    A CA can only authorize what its certificate covers: ROAs/ASPs are validated against the
+    certificate's AS and IP resources, and child allocations must fit inside the parent's
+    remaining (unallocated) resources — grants are tracked across local and external children
+    so a parent can never over-issue. Suspended CAs stop publishing and their VRPs are withdrawn.
+    Deleting a CA is refused while it still has children or active child-certificate requests.
+  </p>
+</div>
+{% endblock %}

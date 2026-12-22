@@ -203,13 +203,28 @@ pub fn child_request_xml(state: &Arc<AppState>, ca_id: i64) -> Result<String> {
 
 /// Download the CSR (DER, base64-encoded PEM-less) for manual flows.
 pub fn csr_der(state: &Arc<AppState>, ca_id: i64) -> Result<Vec<u8>> {
-    let ex = load_exchange(state, ca_id)?;
-    let m = meta(&ex);
-    let b64 = m
-        .csr_b64
-        .ok_or_else(|| Error::NotFound("no CSR yet; import a parent response first".into()))?;
-    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64)
-        .map_err(|e| Error::crypto(format!("bad stored CSR: {e}")))
+    ensure_csr(state, ca_id)
+}
+
+/// Return the CSR for this CA, generating and storing it on first use.
+///
+/// Unlike the RFC 8183 flow (which builds the CSR only after a
+/// `parent_response`), out-of-band parents — e.g. RIRs like ARIN/RIPE that
+/// simply sign a submitted CSR — need the CSR before any response exists.
+pub fn ensure_csr(state: &Arc<AppState>, ca_id: i64) -> Result<Vec<u8>> {
+    let ca = state.ca_by_id(ca_id)?;
+    let mut ex = load_exchange(state, ca_id)?;
+    let mut m = meta(&ex);
+    if let Some(b64) = &m.csr_b64 {
+        return base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+            .map_err(|e| Error::crypto(format!("bad stored CSR: {e}")));
+    }
+    let csr = build_csr(state, &ca)?;
+    use base64::Engine;
+    m.csr_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&csr));
+    set_meta(&mut ex, &m)?;
+    save_exchange(state, ca_id, &ex)?;
+    Ok(csr)
 }
 
 /// Import a parent response XML (RFC 8183 §5.2.3 / §5.2.4).
