@@ -1,0 +1,282 @@
+//! xRouteGuard — self-hosted RPKI CA & publication server.
+
+use aws_lc_rs::rand::SecureRandom;
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::sync::Arc;
+use xrouteguard::app::AppState;
+use xrouteguard::config::Config;
+use xrouteguard::storage::Storage;
+
+#[derive(Parser)]
+#[command(
+    name = "xrouteguard",
+    version,
+    about = "Self-hosted RPKI CA & publication server"
+)]
+struct Cli {
+    /// Path to the TOML configuration file.
+    #[arg(long, global = true, default_value = "xrouteguard.toml")]
+    config: PathBuf,
+
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the daemon (default).
+    Serve,
+    /// Run one backup cycle and exit.
+    Backup,
+    /// Restore the data directory from a backup archive.
+    Restore {
+        /// Backup file (.tar.gz or .tar.gz.xenc).
+        file: String,
+        /// Passphrase for encrypted backups.
+        #[arg(long)]
+        passphrase: Option<String>,
+    },
+    /// Create an admin user (first-run helper).
+    CreateAdmin {
+        #[arg(long)]
+        username: Option<String>,
+        #[arg(long)]
+        password: Option<String>,
+    },
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    // rustls can't auto-pick a provider with both aws-lc-rs and ring in the
+    // dependency tree; install aws-lc-rs explicitly.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let cli = Cli::parse();
+    init_logging();
+
+    let config = Arc::new(Config::load(&cli.config)?);
+    config.ensure_dirs()?;
+
+    match cli.cmd.unwrap_or(Cmd::Serve) {
+        Cmd::Serve => serve(config).await,
+        Cmd::Backup => {
+            let state = init_state(config).await?;
+            let done = xrouteguard::backup::run_backup(&state).await?;
+            println!("backup destinations: {}", done.join(", "));
+            Ok(())
+        }
+        Cmd::Restore { file, passphrase } => {
+            xrouteguard::backup::restore(
+                &config.data_dir,
+                &PathBuf::from(&file),
+                passphrase.as_deref(),
+            )?;
+            println!("restored {} into {}", file, config.data_dir.display());
+            Ok(())
+        }
+        Cmd::CreateAdmin { username, password } => {
+            let storage = Arc::new(Storage::open(&config.db_path())?);
+            let username = username.unwrap_or_else(|| "admin".into());
+            if storage.get_user_by_name(&username)?.is_some() {
+                anyhow::bail!("user {username:?} already exists");
+            }
+            let password = password
+                .or_else(|| std::env::var("XR_ADMIN_PASSWORD").ok())
+                .unwrap_or_else(|| {
+                    let mut b = [0u8; 12];
+                    aws_lc_rs::rand::SystemRandom::new()
+                        .fill(&mut b)
+                        .expect("rng");
+                    hex::encode(b)
+                });
+            let hash = xrouteguard::api::auth::hash_password(&password);
+            storage.insert_user(&username, &hash, "admin")?;
+            println!("created admin user {username:?}");
+            if std::env::var("XR_ADMIN_PASSWORD").is_err() && password.len() == 24 {
+                println!("generated password: {password}");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn init_logging() {
+    use tracing_subscriber::EnvFilter;
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+}
+
+async fn init_state(config: Arc<Config>) -> anyhow::Result<Arc<AppState>> {
+    let storage = Arc::new(Storage::open(&config.db_path())?);
+    bootstrap_admin(&storage, &config).await?;
+    let state = Arc::new(AppState::new(config, storage));
+    state.load_dirty_flags();
+    Ok(state)
+}
+
+/// First-run: create the `admin` user if the users table is empty.
+async fn bootstrap_admin(storage: &Arc<Storage>, _config: &Config) -> anyhow::Result<()> {
+    if !storage.list_users()?.is_empty() {
+        return Ok(());
+    }
+    let password = std::env::var("XR_ADMIN_PASSWORD").ok().unwrap_or_else(|| {
+        let mut b = [0u8; 12];
+        aws_lc_rs::rand::SystemRandom::new()
+            .fill(&mut b)
+            .expect("rng");
+        hex::encode(b)
+    });
+    let hash = xrouteguard::api::auth::hash_password(&password);
+    storage.insert_user("admin", &hash, "admin")?;
+    if std::env::var("XR_ADMIN_PASSWORD").is_ok() {
+        tracing::info!("created initial admin user (password from XR_ADMIN_PASSWORD)");
+    } else {
+        tracing::warn!("created initial admin user 'admin'");
+        tracing::warn!("generated password: {password}");
+        tracing::warn!("set XR_ADMIN_PASSWORD or run `xrouteguard create-admin` to change it");
+    }
+    Ok(())
+}
+
+async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
+    let state = init_state(config.clone()).await?;
+
+    // ---- background tasks ----
+    {
+        let st = state.clone();
+        tokio::spawn(async move { xrouteguard::publish::run(st).await });
+    }
+    {
+        let st = state.clone();
+        tokio::spawn(async move { xrouteguard::bgp::run(st).await });
+    }
+    {
+        let st = state.clone();
+        tokio::spawn(async move { xrouteguard::notify::run(st).await });
+    }
+    if state.config.backup.enabled {
+        let st = state.clone();
+        tokio::spawn(async move { xrouteguard::backup::run(st).await });
+    }
+
+    // ---- main HTTP router: API + UI + repository ----
+    let prefix = state
+        .config
+        .repo_path_prefix
+        .trim_end_matches('/')
+        .to_string();
+    let app = xrouteguard::api::router()
+        .merge(xrouteguard::ui::router())
+        .route(
+            &format!("{prefix}/{{*path}}"),
+            axum::routing::get(repo_file),
+        )
+        .with_state(state.clone());
+
+    // ---- metrics listener ----
+    let metrics_state = state.clone();
+    let metrics_addr = state.config.metrics_addr;
+    tokio::spawn(async move {
+        let router = axum::Router::new()
+            .route(
+                "/metrics",
+                axum::routing::get(move |st: axum::extract::State<Arc<AppState>>| {
+                    let st = st.clone();
+                    async move {
+                        (
+                            [(
+                                axum::http::header::CONTENT_TYPE,
+                                "text/plain; version=0.0.4",
+                            )],
+                            st.metrics.render(&st.storage, &st.config),
+                        )
+                    }
+                }),
+            )
+            .with_state(metrics_state);
+        match tokio::net::TcpListener::bind(metrics_addr).await {
+            Ok(l) => {
+                tracing::info!("metrics listening on {metrics_addr}");
+                let _ = axum::serve(l, router).await;
+            }
+            Err(e) => tracing::error!("metrics bind {metrics_addr} failed: {e}"),
+        }
+    });
+
+    // ---- HTTP(S) listener ----
+    let addr = state.config.http_addr;
+    if let (Some(cert), Some(key)) = (&state.config.tls_cert, &state.config.tls_key) {
+        let rustls_config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
+            .await
+            .map_err(|e| anyhow::anyhow!("TLS config failed: {e}"))?;
+        tracing::info!(
+            "xRouteGuard {} listening on https://{addr}",
+            env!("CARGO_PKG_VERSION")
+        );
+        tracing::info!("UI: https://{addr}/ui/  API: https://{addr}/api/v1/  repo: {prefix}/");
+        axum_server::bind_rustls(addr, rustls_config)
+            .serve(app.into_make_service())
+            .await?;
+    } else {
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        tracing::info!(
+            "xRouteGuard {} listening on http://{addr}",
+            env!("CARGO_PKG_VERSION")
+        );
+        tracing::info!("UI: http://{addr}/ui/  API: http://{addr}/api/v1/  repo: {prefix}/");
+        if state.config.tls_cert.is_some() || state.config.tls_key.is_some() {
+            tracing::warn!("only one of tls_cert/tls_key is set; serving plain HTTP");
+        }
+        axum::serve(listener, app).await?;
+    }
+    Ok(())
+}
+
+/// Serve repository files from `{data_dir}/repo/` under the configured prefix.
+async fn repo_file(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> axum::response::Response {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+
+    let clean = path.trim_start_matches('/');
+    // Path traversal guard.
+    if clean.is_empty() || clean.split('/').any(|s| s == ".." || s.is_empty()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let fs_path = state.config.repo_dir().join(clean);
+    let bytes = match tokio::fs::read(&fs_path).await {
+        Ok(b) => b,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let ctype = content_type_for(clean);
+    (
+        [
+            (header::CONTENT_TYPE, ctype),
+            (header::CACHE_CONTROL, "public, max-age=60"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+fn content_type_for(path: &str) -> &'static str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name == "manifest.xml" {
+        "application/rpki-manifest"
+    } else if path.contains("/rrdp/") || name.ends_with(".xml") {
+        "application/xml"
+    } else if name.ends_with(".asa") {
+        "application/rpki-roa"
+    } else if name.ends_with(".cer") {
+        "application/pkix-cert"
+    } else if name.ends_with(".crl") || name == "crl.der" {
+        "application/pkix-crl"
+    } else {
+        "application/octet-stream"
+    }
+}

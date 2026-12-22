@@ -1,0 +1,276 @@
+{% extends "base.html" %}
+{% block title %}{{ ca.handle }} — xRouteGuard{% endblock %}
+{% block nav_cas %}on{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1 style="margin:0"><code>{{ ca.handle }}</code> <span class="badge b-{{ ca.status }}">{{ ca.status }}</span></h1>
+  <span class="muted small">{{ ca.name }}</span>
+</div>
+
+<div class="tabs">
+  <a href="/ui/cas/{{ ca.handle }}" class="{% if tab == "overview" %}on{% endif %}">Overview</a>
+  <a href="/ui/cas/{{ ca.handle }}?tab=roas" class="{% if tab == "roas" %}on{% endif %}">ROAs ({{ roas.len() }})</a>
+  <a href="/ui/cas/{{ ca.handle }}?tab=exchange" class="{% if tab == "exchange" %}on{% endif %}">Exchange</a>
+  <a href="/ui/cas/{{ ca.handle }}?tab=repo" class="{% if tab == "repo" %}on{% endif %}">Repository ({{ objects.len() }})</a>
+  <a href="/ui/cas/{{ ca.handle }}?tab=bgp" class="{% if tab == "bgp" %}on{% endif %}">BGP</a>
+  <a href="/ui/cas/{{ ca.handle }}?tab=audit" class="{% if tab == "audit" %}on{% endif %}">Audit</a>
+</div>
+
+{% if tab == "overview" %}
+<div class="grid">
+  <div class="card">
+    <h2>Certificate</h2>
+    {% if ca.has_cert %}
+      <div class="row"><span class="muted">Status:</span> <span class="badge b-active">certified</span></div>
+      <div class="row" style="margin-top:6px"><span class="muted">Manifest #:</span> <code>{{ ca.manifest_number }}</code></div>
+      <div class="row" style="margin-top:6px"><span class="muted">RRDP serial:</span> <code>{{ ca.rrdp_serial }}</code></div>
+      <div class="row" style="margin-top:6px"><span class="muted">Snapshot serial:</span> <code>{{ ca.rrdp_snapshot_serial }}</code></div>
+      <div class="row" style="margin-top:6px"><span class="muted">Dirty:</span> {{ ca.dirty }}</div>
+      <div class="row" style="margin-top:6px"><span class="muted">Updated:</span> <span class="muted small">{{ ca.updated }}</span></div>
+    {% else %}
+      <div class="muted">No certificate yet.</div>
+    {% endif %}
+    <h2 style="margin-top:16px">Parent</h2>
+    <div class="row"><span class="muted">Kind:</span> <span class="badge b-{{ ca.parent_kind }}">{{ ca.parent_kind }}</span></div>
+    {% if ca.parent_ca_id.len() > 0 %}<div class="row" style="margin-top:6px"><span class="muted">Parent CA id:</span> <code>{{ ca.parent_ca_id }}</code></div>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Resources</h2>
+    {% if ca.has_resources %}
+      <div class="small"><span class="muted">AS:</span> <code>{{ ca.res_asn }}</code></div>
+      <div class="small" style="margin-top:4px"><span class="muted">IPv4:</span> <code>{{ ca.res_v4 }}</code></div>
+      <div class="small" style="margin-top:4px"><span class="muted">IPv6:</span> <code>{{ ca.res_v6 }}</code></div>
+    {% else %}
+      <div class="muted">No certified resources yet.</div>
+    {% endif %}
+    {% if ca.has_requested %}
+      <h2 style="margin-top:16px">Requested</h2>
+      <div class="small"><span class="muted">AS:</span> <code>{{ ca.req_asn }}</code></div>
+      <div class="small" style="margin-top:4px"><span class="muted">IPv4:</span> <code>{{ ca.req_v4 }}</code></div>
+      <div class="small" style="margin-top:4px"><span class="muted">IPv6:</span> <code>{{ ca.req_v6 }}</code></div>
+    {% endif %}
+  </div>
+  <div class="card">
+    <h2>Repository URIs</h2>
+    <div class="small"><span class="muted">rsync:</span> <code>{{ ca.repo_rsync_base }}</code></div>
+    <div class="small" style="margin-top:4px"><span class="muted">https:</span> <code>{{ ca.repo_https_base }}</code></div>
+    {% if ca.notify_uri.len() > 0 %}<div class="small" style="margin-top:4px"><span class="muted">notify:</span> <code>{{ ca.notify_uri }}</code></div>{% endif %}
+    <h2 style="margin-top:16px">Children</h2>
+    {% if children.is_empty() %}<div class="muted">None.</div>{% endif %}
+    {% for ch in children %}
+      <div class="small"><a href="/ui/cas/{{ ch.handle }}"><code>{{ ch.handle }}</code></a>
+        <span class="badge b-{{ ch.status }}">{{ ch.status }}</span></div>
+    {% endfor %}
+    <h2 style="margin-top:16px">Actions</h2>
+    <div class="row">
+      {% if ca.status != "active" %}
+      <form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/status">
+        <input type="hidden" name="status" value="active"><button class="sm">Activate</button>
+      </form>
+      <form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/status">
+        <input type="hidden" name="status" value="suspended"><button class="sm danger">Suspend</button>
+      </form>
+      {% endif %}
+      {% if admin %}
+      <form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/delete"
+            onsubmit="return confirm('Delete CA {{ ca.handle }} and all its data?')">
+        <button class="sm danger">Delete</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endif %}
+
+{% if tab == "roas" %}
+<div class="card">
+<h2>Add ROA</h2>
+<form method="post" action="/ui/cas/{{ ca.handle }}/roas">
+  <div class="grid">
+    <div><label>Origin ASN</label><input name="asn" type="number" required placeholder="64500"></div>
+    <div><label>Prefixes (one per line, optional maxLength after space)</label>
+      <textarea name="prefixes" placeholder="10.0.0.0/8&#10;2001:db8::/32 48"></textarea></div>
+    <div><label>Comment</label><input name="comment" type="text" placeholder="optional"></div>
+  </div>
+  <div style="margin-top:12px"><button type="submit">Add ROA</button></div>
+</form>
+</div>
+<div class="card">
+<table>
+<tr><th>ID</th><th>ASN</th><th>Prefixes</th><th>Comment</th><th>Created</th><th></th></tr>
+{% for r in roas %}
+<tr>
+  <td class="mono">{{ r.id }}</td>
+  <td class="mono">AS{{ r.asn }}</td>
+  <td class="mono small">{% for p in r.prefixes %}{{ p.prefix }}{% if p.max_length.len() > 0 %} max {{ p.max_length }}{% endif %}{% if loop.last %}{% else %}, {% endif %}{% endfor %}</td>
+  <td class="muted small">{{ r.comment }}</td>
+  <td class="muted small">{{ r.created }}</td>
+  <td><form class="inline" method="post" action="/ui/roas/{{ r.id }}/delete"
+        onsubmit="return confirm('Delete ROA {{ r.id }}?')"><button class="sm danger">Delete</button></form></td>
+</tr>
+{% else %}
+<tr><td colspan="6" class="muted">No ROAs.</td></tr>
+{% endfor %}
+</table>
+</div>
+{% endif %}
+
+{% if tab == "exchange" %}
+<div class="card">
+<h2>Exchange state</h2>
+<div class="row">
+  <span class="muted">Parent kind:</span> <span class="badge b-{{ ca.parent_kind }}">{{ ca.parent_kind }}</span>
+  {% if ex.has_id_cert %}<span class="badge b-active">IdCert</span>{% endif %}
+  {% if ex.csr_ready %}<span class="badge b-active">CSR ready</span>{% endif %}
+  {% if ex.has_parent_response %}<span class="badge b-active">parent response</span>{% endif %}
+  {% if ex.has_parent_id_cert %}<span class="badge b-active">parent IdCert</span>{% endif %}
+</div>
+{% if ex.last_error.len() > 0 %}<div class="msg msg-err" style="margin-top:10px">{{ ex.last_error }}</div>{% endif %}
+{% if ex.service_uri.len() > 0 %}<div class="small" style="margin-top:8px"><span class="muted">service uri:</span> <code>{{ ex.service_uri }}</code></div>{% endif %}
+{% if ex.parent_handle.len() > 0 %}<div class="small" style="margin-top:4px"><span class="muted">parent handle:</span> <code>{{ ex.parent_handle }}</code></div>{% endif %}
+</div>
+
+{% if ca.parent_kind == "self_signed" %}
+<div class="card">
+<h2>Bootstrap trust anchor</h2>
+<p class="muted small">Create a self-signed CA certificate covering the resources below. Use comma-separated values.</p>
+<form method="post" action="/ui/cas/{{ ca.handle }}/bootstrap">
+  <label>AS numbers (comma separated, ranges ok)</label>
+  <input name="asn" type="text" placeholder="64500, 64510-64520">
+  <label>IPv4 prefixes (comma separated)</label>
+  <input name="ipv4" type="text" placeholder="10.0.0.0/8, 192.0.2.0/24">
+  <label>IPv6 prefixes (comma separated)</label>
+  <input name="ipv6" type="text" placeholder="2001:db8::/32">
+  <div style="margin-top:12px"><button type="submit">Bootstrap self-signed TA</button></div>
+</form>
+</div>
+{% else %}
+<div class="card">
+<h2>Start exchange</h2>
+<p class="muted small">Generates the identity certificate and RFC 8183 child request. For local parents the child certificate is issued immediately.</p>
+<form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/exchange/start">
+  <button type="submit">Start / restart exchange</button>
+</form>
+{% if ex.has_child_request %}
+  &nbsp;<a class="btn ghost sm" href="/ui/cas/{{ ca.handle }}/exchange/child-request">Download child_request.xml</a>
+  &nbsp;<a class="btn ghost sm" href="/ui/cas/{{ ca.handle }}/exchange/csr">Download CSR</a>
+{% endif %}
+</div>
+
+{% if ca.parent_kind == "provisioning" %}
+<div class="card">
+<h2>Provisioning service</h2>
+<form method="post" action="/ui/cas/{{ ca.handle }}/exchange/service-uri" class="row">
+  <input name="service_uri" type="text" style="flex:1" placeholder="https://parent.example/rpki/provisioning" value="{{ ex.service_uri }}">
+  <button class="sm" type="submit">Set URI</button>
+</form>
+{% if ex.csr_ready %}
+<form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/exchange/issue" style="margin-top:10px">
+  <button type="submit">Request certificate (issue)</button>
+</form>
+{% endif %}
+</div>
+{% endif %}
+
+<div class="card">
+<h2>Import parent response (RFC 8183)</h2>
+<p class="muted small">Paste the <code>parent_response</code> XML received from your parent.</p>
+<form method="post" action="/ui/cas/{{ ca.handle }}/exchange/response">
+  <textarea name="xml" placeholder="&lt;?xml version=&quot;1.0&quot;?&gt;&lt;parent_response ...&gt;"></textarea>
+  <div style="margin-top:10px"><button type="submit">Import parent response</button></div>
+</form>
+</div>
+
+<div class="card">
+<h2>Import signed certificate</h2>
+<p class="muted small">Paste the CA certificate (PEM or base64 DER) signed by your parent for our CSR.</p>
+<form method="post" action="/ui/cas/{{ ca.handle }}/exchange/cert">
+  <textarea name="cert" placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"></textarea>
+  <div style="margin-top:10px"><button type="submit">Import certificate</button></div>
+</form>
+</div>
+{% endif %}
+{% endif %}
+
+{% if tab == "repo" %}
+<div class="card">
+<table>
+<tr><th>File</th><th>Kind</th><th>SHA-256</th><th>Size</th><th>URI</th><th>Updated</th></tr>
+{% for o in objects %}
+<tr>
+  <td class="mono">{{ o.filename }}</td>
+  <td><span class="badge b-{{ o.kind }}">{{ o.kind }}</span></td>
+  <td class="mono small muted">{{ o.hash }}</td>
+  <td class="mono">{{ o.size }}</td>
+  <td class="mono small muted">{{ o.uri }}</td>
+  <td class="muted small">{{ o.updated }}</td>
+</tr>
+{% else %}
+<tr><td colspan="6" class="muted">Nothing published yet.</td></tr>
+{% endfor %}
+</table>
+</div>
+<div class="card">
+<h2>Fetch</h2>
+<p class="small muted">Repository files are served under
+<code>{{ ca.repo_https_base }}/</code> — e.g.
+<a href="{{ ca.repo_https_base }}/manifest.xml"><code>manifest.xml</code></a>,
+<a href="{{ ca.repo_https_base }}/rrdp/notification.xml"><code>rrdp/notification.xml</code></a>.</p>
+</div>
+{% endif %}
+
+{% if tab == "bgp" %}
+<div class="card">
+<h2>ROA suggestions from BGP</h2>
+{% if suggestions.is_empty() %}
+<div class="muted">No suggestions — enable the BGP collector and wait for covered announcements.</div>
+{% else %}
+<table>
+<tr><th>Prefix</th><th>ASN</th><th>maxLength</th><th>Seen</th><th>Last seen</th><th>Status</th><th></th></tr>
+{% for s in suggestions %}
+<tr>
+  <td class="mono">{{ s.prefix }}</td>
+  <td class="mono">AS{{ s.asn }}</td>
+  <td class="mono">{{ s.max_length }}</td>
+  <td class="mono">{{ s.seen }}</td>
+  <td class="muted small">{{ s.last_seen }}</td>
+  <td>{% if s.covered %}<span class="badge b-active">covered</span>{% else %}<span class="badge b-pending_parent">missing</span>{% endif %}</td>
+  <td>{% if s.covered %}{% else %}
+    <form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/roas">
+      <input type="hidden" name="asn" value="{{ s.asn }}">
+      <input type="hidden" name="prefixes" value="{{ s.prefix }}">
+      <input type="hidden" name="comment" value="from BGP">
+      <button class="sm">Create ROA</button>
+    </form>{% endif %}</td>
+</tr>
+{% endfor %}
+</table>
+{% endif %}
+</div>
+<div class="card">
+<h2>Recent announcements</h2>
+{% if announcements.is_empty() %}<div class="muted">None yet.</div>{% endif %}
+<table>
+{% for a in announcements %}
+<tr><td class="mono">{{ a.prefix }}</td><td class="mono">AS{{ a.origin_asn }}</td>
+    <td class="mono small muted">{{ a.as_path }}</td><td class="muted small">{{ a.peer }}</td>
+    <td class="muted small">{{ a.last_seen }}</td><td class="mono">×{{ a.updates }}</td></tr>
+{% endfor %}
+</table>
+</div>
+{% endif %}
+
+{% if tab == "audit" %}
+<div class="card">
+<table>
+<tr><th>Time</th><th>User</th><th>Action</th><th>Details</th></tr>
+{% for a in audit %}
+<tr><td class="muted small">{{ a.ts }}</td><td>{{ a.user }}</td>
+    <td class="mono">{{ a.action }}</td><td class="muted small">{{ a.details }}</td></tr>
+{% else %}
+<tr><td colspan="4" class="muted">No audit entries.</td></tr>
+{% endfor %}
+</table>
+</div>
+{% endif %}
+{% endblock %}

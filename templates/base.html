@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}xRouteGuard{% endblock %}</title>
+<style>
+:root { --bg:#0f1420; --panel:#171e2e; --panel2:#1e2740; --fg:#e6e9f0; --mut:#8b93a7;
+        --acc:#4f8cff; --ok:#3ecf8e; --warn:#f5b942; --err:#f26d6d; --line:#2a3350; }
+* { box-sizing:border-box; }
+body { margin:0; font:14px/1.5 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+       background:var(--bg); color:var(--fg); }
+a { color:var(--acc); text-decoration:none; }
+a:hover { text-decoration:underline; }
+nav { display:flex; align-items:center; gap:18px; padding:10px 22px;
+      background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; }
+nav .brand { font-weight:700; font-size:16px; color:var(--fg); }
+nav .sp { flex:1; }
+nav a { color:var(--mut); }
+nav a.on, nav a:hover { color:var(--fg); }
+main { max-width:1100px; margin:22px auto; padding:0 18px 60px; }
+h1 { font-size:22px; margin:0 0 14px; }
+h2 { font-size:16px; margin:26px 0 10px; color:var(--mut); text-transform:uppercase; letter-spacing:.05em; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+        padding:16px 18px; margin-bottom:14px; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { color:var(--mut); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+tr:last-child td { border-bottom:none; }
+code, .mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12.5px; }
+.badge { display:inline-block; padding:2px 9px; border-radius:20px; font-size:11.5px; font-weight:600; }
+.b-active { background:rgba(62,207,142,.15); color:var(--ok); }
+.b-pending_parent, .b-bootstrapping { background:rgba(245,185,66,.15); color:var(--warn); }
+.b-suspended { background:rgba(242,109,109,.15); color:var(--err); }
+.b-uninitialized { background:rgba(139,147,167,.15); color:var(--mut); }
+.b-local, .b-self_signed { background:rgba(79,140,255,.15); color:var(--acc); }
+.b-manual, .b-provisioning { background:rgba(190,120,255,.15); color:#be78ff; }
+.msg { padding:11px 15px; border-radius:8px; margin-bottom:14px; }
+.msg-ok { background:rgba(62,207,142,.12); border:1px solid rgba(62,207,142,.4); color:var(--ok); }
+.msg-err { background:rgba(242,109,109,.12); border:1px solid rgba(242,109,109,.4); color:var(--err); }
+label { display:block; margin:10px 0 4px; color:var(--mut); font-size:12.5px; }
+input[type=text], input[type=password], input[type=number], select, textarea {
+  width:100%; padding:8px 10px; border-radius:7px; border:1px solid var(--line);
+  background:var(--panel2); color:var(--fg); font:inherit; }
+textarea { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; min-height:90px; }
+button, .btn { display:inline-block; padding:8px 14px; border-radius:7px; border:1px solid var(--acc);
+  background:var(--acc); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+button.sm, .btn.sm { padding:4px 10px; font-size:12.5px; }
+button.ghost, .btn.ghost { background:transparent; color:var(--acc); }
+button.danger, .btn.danger { background:transparent; border-color:var(--err); color:var(--err); }
+button:hover, .btn:hover { filter:brightness(1.12); text-decoration:none; }
+form.inline { display:inline; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:14px; }
+.stat { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+.stat .n { font-size:26px; font-weight:700; }
+.stat .l { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.05em; }
+.tabs { display:flex; gap:4px; margin-bottom:14px; border-bottom:1px solid var(--line); }
+.tabs a { padding:8px 14px; color:var(--mut); border-bottom:2px solid transparent; }
+.tabs a.on { color:var(--fg); border-bottom-color:var(--acc); }
+pre { background:var(--panel2); border:1px solid var(--line); border-radius:8px;
+      padding:12px; overflow-x:auto; font-size:12px; }
+.muted { color:var(--mut); }
+.small { font-size:12.5px; }
+.row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<nav>
+  <a class="brand" href="/ui/">xRouteGuard</a>
+  <a href="/ui/" class="{% block nav_dash %}{% endblock %}">Dashboard</a>
+  <a href="/ui/cas" class="{% block nav_cas %}{% endblock %}">CAs</a>
+  <a href="/ui/audit" class="{% block nav_audit %}{% endblock %}">Audit</a>
+  {% if admin %}<a href="/ui/admin" class="{% block nav_admin %}{% endblock %}">Admin</a>{% endif %}
+  <span class="sp"></span>
+  <span class="muted small">{{ user }}</span>
+  <form class="inline" method="post" action="/ui/logout"><button class="ghost sm">Logout</button></form>
+</nav>
+<main>
+{% if msg.len() > 0 %}<div class="msg msg-ok">{{ msg }}</div>{% endif %}
+{% if err.len() > 0 %}<div class="msg msg-err">{{ err }}</div>{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

@@ -1,0 +1,75 @@
+# xRouteGuard configuration.
+# Every option can also be set via an XR_* environment variable
+# (e.g. XR_HTTP_ADDR, XR_REPO_HTTPS_BASE, XR_BACKUP_S3_BUCKET).
+
+# Directory holding the SQLite database, repository staging area, etc.
+data_dir = "./data"
+
+# Address for the UI + REST API + repository file server.
+http_addr = "0.0.0.0:8080"
+
+# Separate Prometheus metrics listener.
+metrics_addr = "0.0.0.0:9657"
+
+# URL path under which repository objects are served.
+# Must match the path component of repo_https_base.
+repo_path_prefix = "/rpki"
+
+# Public HTTPS base URI of this repository endpoint (no trailing slash).
+# Embedded into RRDP notification/snapshot/delta URIs — must be the
+# externally reachable HTTPS URL, e.g. behind your reverse proxy.
+repo_https_base = "https://rpki.example.com/rpki"
+
+# Canonical rsync URI used as the object identifier inside certificates,
+# manifests and signed objects.
+repo_rsync_base = "rsync://rpki.example.com/rpki"
+
+# Optional built-in TLS (PEM files). Leave unset to serve plain HTTP and
+# terminate TLS at a reverse proxy instead.
+# tls_cert = "/etc/xrouteguard/tls.crt"
+# tls_key  = "/etc/xrouteguard/tls.key"
+
+# Repository maintenance intervals.
+manifest_refresh_secs = 86400   # regenerate manifests at least daily
+crl_refresh_secs = 604800       # regenerate CRLs weekly
+
+# Certificate lifetimes.
+ta_cert_days = 3650             # self-signed trust anchor validity
+ee_cert_hours = 168             # end-entity certs inside signed objects
+
+[bgp]
+# Collect BGP announcements from RIPE RIS Live for ROA suggestions.
+enabled = false
+# "asn" watches paths containing own_asns; "prefix" watches watch_prefixes.
+mode = "asn"
+own_asns = []
+watch_prefixes = []
+ris_url = "wss://ris-live.ripe.net/v1/ws/"
+reconnect_secs = 30
+
+[notify]
+# JSON webhook receiving events (roa.added, ca.expiring, backup.done, ...).
+# webhook_url = "https://example.com/hook"
+# webhook_token = "secret"
+cert_expiry_warn_days = 30
+
+[backup]
+enabled = true
+interval_hours = 24
+keep = 14
+# Optional passphrase -> AES-256-GCM encrypted archives.
+# passphrase = "change-me"
+# Comma-separated: "local", "s3"
+destinations = "local"
+local_dir = "./backups"
+
+# S3 destination (also works with S3-compatible stores like MinIO).
+# s3_bucket = "my-backups"
+# s3_prefix = "xrouteguard/"
+# s3_endpoint = "http://minio:9000"   # omit for real AWS
+# s3_region = "us-east-1"
+# Credentials fall back to the standard AWS chain / env vars;
+# or set s3_access_key / s3_secret_key here (prefer env vars instead).
+
+# UI session lifetime.
+session_hours = 168

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — xRouteGuard{% endblock %}
+{% block nav_dash %}on{% endblock %}
+{% block content %}
+<h1>Dashboard</h1>
+<div class="grid">
+  <div class="stat"><div class="n">{{ cas_total }}</div><div class="l">CAs</div></div>
+  <div class="stat"><div class="n">{{ cas_active }}</div><div class="l">Active</div></div>
+  <div class="stat"><div class="n">{{ roas_total }}</div><div class="l">ROAs</div></div>
+  <div class="stat"><div class="n">{{ anns_total }}</div><div class="l">BGP announcements</div></div>
+  <div class="stat"><div class="n">{{ uptime }}</div><div class="l">Uptime</div></div>
+  <div class="stat"><div class="n">{{ repo_base }}</div><div class="l">Repo base</div></div>
+</div>
+
+<h2>CAs</h2>
+<div class="card">
+<table>
+<tr><th>Handle</th><th>Name</th><th>Status</th><th>Parent</th><th>Manifest</th><th>Updated</th></tr>
+{% for c in cas %}
+<tr>
+  <td><a href="/ui/cas/{{ c.handle }}"><code>{{ c.handle }}</code></a></td>
+  <td>{{ c.name }}</td>
+  <td><span class="badge b-{{ c.status }}">{{ c.status }}</span></td>
+  <td class="muted">{{ c.parent_kind }}</td>
+  <td class="mono">{{ c.manifest_number }}</td>
+  <td class="muted small">{{ c.updated }}</td>
+</tr>
+{% else %}
+<tr><td colspan="6" class="muted">No CAs yet — <a href="/ui/cas">create one</a>.</td></tr>
+{% endfor %}
+</table>
+</div>
+{% endblock %}

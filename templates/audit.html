@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Audit — xRouteGuard{% endblock %}
+{% block nav_audit %}on{% endblock %}
+{% block content %}
+<h1>Audit log</h1>
+<div class="card">
+<table>
+<tr><th>Time</th><th>User</th><th>CA</th><th>Action</th><th>Details</th></tr>
+{% for a in entries %}
+<tr>
+  <td class="muted small">{{ a.ts }}</td>
+  <td>{{ a.user }}</td>
+  <td>{% if a.ca_handle.len() > 0 %}<a href="/ui/cas/{{ a.ca_handle }}"><code>{{ a.ca_handle }}</code></a>{% else %}<span class="muted">—</span>{% endif %}</td>
+  <td class="mono">{{ a.action }}</td>
+  <td class="muted small">{{ a.details }}</td>
+</tr>
+{% else %}
+<tr><td colspan="5" class="muted">No entries.</td></tr>
+{% endfor %}
+</table>
+</div>
+{% endblock %}

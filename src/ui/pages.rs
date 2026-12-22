@@ -1,0 +1,1335 @@
+//! UI page handlers — server-rendered via Askama templates.
+
+use askama::Template;
+use axum::extract::{Form, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use serde::Deserialize;
+use std::sync::Arc;
+
+use crate::api::{auth, AuthUser};
+use crate::app::AppState;
+
+// ================= auth =================
+
+/// Session-authenticated UI user (API tokens are rejected → login redirect).
+pub struct UiUser(pub AuthUser);
+
+impl FromRequestParts<Arc<AppState>> for UiUser {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        match AuthUser::from_request_parts(parts, state).await {
+            Ok(u) if !u.via_token => Ok(UiUser(u)),
+            _ => Err(Redirect::to("/ui/login?err=authentication%20required").into_response()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Flash {
+    pub msg: Option<String>,
+    pub err: Option<String>,
+}
+
+impl Flash {
+    fn msg(&self) -> String {
+        self.msg.clone().unwrap_or_default()
+    }
+    fn err(&self) -> String {
+        self.err.clone().unwrap_or_default()
+    }
+}
+
+/// Percent-encode for redirect query params.
+fn enc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn redir(path: &str) -> Redirect {
+    Redirect::to(path)
+}
+
+fn redir_msg(path: &str, msg: &str) -> Redirect {
+    Redirect::to(&format!("{path}?msg={}", enc(msg)))
+}
+
+fn redir_err(path: &str, err: &str) -> Redirect {
+    Redirect::to(&format!("{path}?err={}", enc(err)))
+}
+
+/// Trigger an immediate republish in the background (dirty flag remains set
+/// on failure so the loop retries).
+fn kick_publish(state: &Arc<AppState>, ca_id: i64) {
+    let st = state.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = crate::publish::republish(&st, ca_id) {
+            tracing::warn!("background republish ca {ca_id} failed: {e}");
+        }
+    });
+}
+
+// ================= view models =================
+
+struct CaRow {
+    handle: String,
+    name: String,
+    status: String,
+    parent_kind: String,
+    manifest_number: i64,
+    rrdp_serial: i64,
+    updated: String,
+}
+
+impl CaRow {
+    fn from_ca(c: &crate::model::Ca) -> Self {
+        CaRow {
+            handle: c.handle.clone(),
+            name: c.name.clone(),
+            status: c.status.as_str().to_string(),
+            parent_kind: c
+                .parent_kind
+                .map(|k| k.as_str())
+                .unwrap_or("none")
+                .to_string(),
+            manifest_number: c.manifest_number,
+            rrdp_serial: c.rrdp_serial,
+            updated: fmt_ts(c.updated_at),
+        }
+    }
+}
+
+struct CaView {
+    handle: String,
+    name: String,
+    status: String,
+    parent_kind: String,
+    parent_ca_id: String,
+    has_cert: bool,
+    manifest_number: i64,
+    rrdp_serial: i64,
+    rrdp_snapshot_serial: i64,
+    dirty: bool,
+    updated: String,
+    res_asn: String,
+    res_v4: String,
+    res_v6: String,
+    has_resources: bool,
+    req_asn: String,
+    req_v4: String,
+    req_v6: String,
+    has_requested: bool,
+    repo_rsync_base: String,
+    repo_https_base: String,
+    notify_uri: String,
+}
+
+struct CaMini {
+    handle: String,
+    status: String,
+}
+
+struct RoaView {
+    id: i64,
+    asn: u32,
+    prefixes: Vec<PfxView>,
+    comment: String,
+    created: String,
+}
+
+struct PfxView {
+    prefix: String,
+    max_length: String,
+}
+
+struct ExView {
+    has_id_cert: bool,
+    has_child_request: bool,
+    has_parent_response: bool,
+    has_parent_id_cert: bool,
+    csr_ready: bool,
+    last_error: String,
+    service_uri: String,
+    parent_handle: String,
+}
+
+struct ObjView {
+    filename: String,
+    kind: String,
+    hash: String,
+    size: usize,
+    uri: String,
+    updated: String,
+}
+
+struct SuggView {
+    prefix: String,
+    asn: u32,
+    max_length: String,
+    seen: i64,
+    last_seen: String,
+    covered: bool,
+}
+
+struct AnnView {
+    prefix: String,
+    origin_asn: u32,
+    as_path: String,
+    peer: String,
+    last_seen: String,
+    updates: i64,
+}
+
+struct AuditView {
+    ts: String,
+    user: String,
+    action: String,
+    details: String,
+}
+
+struct AuditRow {
+    ts: String,
+    user: String,
+    ca_handle: String,
+    action: String,
+    details: String,
+}
+
+struct UserView {
+    id: i64,
+    username: String,
+    role: String,
+    created: String,
+}
+struct TokenView {
+    id: i64,
+    name: String,
+    prefix: String,
+    created: String,
+    last_used: String,
+}
+struct BackupView {
+    ts: String,
+    destination: String,
+    location: String,
+    size: String,
+    encrypted: bool,
+    status: String,
+    error: String,
+}
+struct NotifView {
+    ts: String,
+    kind: String,
+    ca_handle: String,
+    payload: String,
+}
+
+// ================= templates =================
+
+#[derive(Template)]
+#[template(path = "login.html")]
+struct LoginPage {
+    err: String,
+}
+
+#[derive(Template)]
+#[template(path = "dashboard.html")]
+struct DashboardPage<'a> {
+    user: &'a str,
+    admin: bool,
+    msg: String,
+    err: String,
+    cas_total: usize,
+    cas_active: usize,
+    roas_total: usize,
+    anns_total: i64,
+    uptime: String,
+    repo_base: String,
+    cas: Vec<CaRow>,
+}
+
+#[derive(Template)]
+#[template(path = "cas.html")]
+struct CasPage<'a> {
+    user: &'a str,
+    admin: bool,
+    msg: String,
+    err: String,
+    show_new: bool,
+    cas: Vec<CaRow>,
+}
+
+#[derive(Template)]
+#[template(path = "ca.html")]
+struct CaPage<'a> {
+    user: &'a str,
+    admin: bool,
+    msg: String,
+    err: String,
+    tab: String,
+    ca: CaView,
+    children: Vec<CaMini>,
+    roas: Vec<RoaView>,
+    ex: ExView,
+    objects: Vec<ObjView>,
+    suggestions: Vec<SuggView>,
+    announcements: Vec<AnnView>,
+    audit: Vec<AuditView>,
+}
+
+#[derive(Template)]
+#[template(path = "audit.html")]
+struct AuditPage<'a> {
+    user: &'a str,
+    admin: bool,
+    msg: String,
+    err: String,
+    entries: Vec<AuditRow>,
+}
+
+#[derive(Template)]
+#[template(path = "admin.html")]
+struct AdminPage<'a> {
+    user: &'a str,
+    admin: bool,
+    msg: String,
+    err: String,
+    users: Vec<UserView>,
+    tokens: Vec<TokenView>,
+    backups: Vec<BackupView>,
+    notifications: Vec<NotifView>,
+    new_token: String,
+}
+
+// ================= helpers =================
+
+fn fmt_ts(ts: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(ts)
+        .map(|t| {
+            t.format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_else(|_| ts.to_string())
+        })
+        .unwrap_or_else(|_| ts.to_string())
+}
+
+fn fmt_dur(secs: i64) -> String {
+    let d = secs.max(0);
+    let (days, rem) = (d / 86400, d % 86400);
+    let (hours, mins) = (rem / 3600, (rem % 3600) / 60);
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else {
+        format!("{mins}m")
+    }
+}
+
+fn join_res(r: Option<&crate::model::Resources>) -> (String, String, String, bool) {
+    match r {
+        Some(res) if !res.is_empty() => (
+            res.asn.join(", "),
+            res.ipv4.join(", "),
+            res.ipv6.join(", "),
+            true,
+        ),
+        _ => (String::new(), String::new(), String::new(), false),
+    }
+}
+
+fn parse_csv(s: &str) -> Vec<String> {
+    s.split([',', '\n'])
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
+fn render<T: Template>(t: &T) -> Html<String> {
+    match t.render() {
+        Ok(s) => Html(s),
+        Err(e) => {
+            tracing::error!("template render failed: {e}");
+            Html(format!("<h1>template error</h1><pre>{e}</pre>"))
+        }
+    }
+}
+
+fn ca_view(ca: &crate::model::Ca) -> CaView {
+    let (ra, r4, r6, hr) = join_res(ca.resources.as_ref());
+    let (qa, q4, q6, hq) = join_res(ca.requested_resources.as_ref());
+    CaView {
+        handle: ca.handle.clone(),
+        name: ca.name.clone(),
+        status: ca.status.as_str().to_string(),
+        parent_kind: ca
+            .parent_kind
+            .map(|k| k.as_str())
+            .unwrap_or("none")
+            .to_string(),
+        parent_ca_id: ca.parent_ca_id.map(|i| i.to_string()).unwrap_or_default(),
+        has_cert: ca.cert_der.is_some(),
+        manifest_number: ca.manifest_number,
+        rrdp_serial: ca.rrdp_serial,
+        rrdp_snapshot_serial: ca.rrdp_snapshot_serial,
+        dirty: ca.dirty,
+        updated: fmt_ts(ca.updated_at),
+        res_asn: ra,
+        res_v4: r4,
+        res_v6: r6,
+        has_resources: hr,
+        req_asn: qa,
+        req_v4: q4,
+        req_v6: q6,
+        has_requested: hq,
+        repo_rsync_base: ca.repo_rsync_base.clone(),
+        repo_https_base: ca.repo_https_base.clone(),
+        notify_uri: ca.notify_uri.clone().unwrap_or_default(),
+    }
+}
+
+fn ex_view(state: &Arc<AppState>, ca_id: i64) -> ExView {
+    let j = crate::ca::exchange::exchange_info(state, ca_id).unwrap_or(serde_json::Value::Null);
+    let s = |k: &str| j.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let b = |k: &str| j.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    ExView {
+        has_id_cert: b("has_id_cert"),
+        has_child_request: !s("child_request_xml").is_empty(),
+        has_parent_response: b("has_parent_response"),
+        has_parent_id_cert: b("has_parent_id_cert"),
+        csr_ready: b("csr_ready"),
+        last_error: s("last_error"),
+        service_uri: s("service_uri"),
+        parent_handle: s("parent_handle"),
+    }
+}
+
+// ================= router =================
+
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/ui/login", get(login_page).post(login_submit))
+        .route("/ui/logout", post(logout))
+        .route("/ui", get(dashboard))
+        .route("/ui/", get(dashboard))
+        .route("/ui/cas", get(cas_page).post(create_ca_form))
+        .route("/ui/cas/new", get(cas_new))
+        .route("/ui/cas/{handle}", get(ca_page))
+        .route("/ui/cas/{handle}/bootstrap", post(bootstrap_form))
+        .route("/ui/cas/{handle}/status", post(status_form))
+        .route("/ui/cas/{handle}/delete", post(delete_ca_form))
+        .route("/ui/cas/{handle}/exchange/start", post(exchange_start))
+        .route(
+            "/ui/cas/{handle}/exchange/child-request",
+            get(download_child_request),
+        )
+        .route("/ui/cas/{handle}/exchange/csr", get(download_csr))
+        .route(
+            "/ui/cas/{handle}/exchange/response",
+            post(exchange_response),
+        )
+        .route("/ui/cas/{handle}/exchange/cert", post(exchange_cert))
+        .route(
+            "/ui/cas/{handle}/exchange/service-uri",
+            post(service_uri_form),
+        )
+        .route("/ui/cas/{handle}/exchange/issue", post(prov_issue_form))
+        .route("/ui/cas/{handle}/roas", post(add_roa_form))
+        .route("/ui/roas/{id}/delete", post(delete_roa_form))
+        .route("/ui/audit", get(audit_page))
+        .route("/ui/admin", get(admin_page))
+        .route("/ui/admin/users", post(create_user_form))
+        .route("/ui/admin/users/{id}/delete", post(delete_user_form))
+        .route("/ui/admin/tokens", post(create_token_form))
+        .route("/ui/admin/tokens/{id}/revoke", post(revoke_token_form))
+        .route("/ui/admin/backups/run", post(run_backup_form))
+}
+
+// ================= auth pages =================
+
+async fn login_page(Query(f): Query<Flash>) -> Html<String> {
+    render(&LoginPage { err: f.err() })
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    username: String,
+    password: String,
+}
+
+async fn login_submit(State(state): State<Arc<AppState>>, Form(form): Form<LoginForm>) -> Response {
+    let fail = |m: &str| Redirect::to(&format!("/ui/login?err={}", enc(m))).into_response();
+    let Some(user) = state
+        .storage
+        .get_user_by_name(&form.username)
+        .ok()
+        .flatten()
+    else {
+        return fail("invalid credentials");
+    };
+    if !auth::verify_password(&form.password, &user.password_hash) {
+        return fail("invalid credentials");
+    }
+    let token = auth::new_token("xrs");
+    let hash = auth::token_hash(&token);
+    let expires = crate::model::now() + (state.config.session_hours as i64) * 3600;
+    if state
+        .storage
+        .create_session(&hash, user.id, expires)
+        .is_err()
+    {
+        return fail("session creation failed");
+    }
+    let cookie = format!(
+        "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
+        crate::api::SESSION_COOKIE,
+        state.config.session_hours * 3600,
+    );
+    (
+        [(axum::http::header::SET_COOKIE, cookie)],
+        Redirect::to("/ui/"),
+    )
+        .into_response()
+}
+
+async fn logout(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Some(cookie) = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|c| c.to_str().ok())
+    {
+        for kv in cookie.split(';') {
+            let kv = kv.trim();
+            if let Some(v) = kv.strip_prefix(&format!("{}=", crate::api::SESSION_COOKIE)) {
+                let _ = state.storage.delete_session(&auth::token_hash(v));
+            }
+        }
+    }
+    state.audit(None, &user.0.name, "auth.logout", "");
+    (
+        [(
+            axum::http::header::SET_COOKIE,
+            format!(
+                "{}=; Path=/; HttpOnly; Max-Age=0",
+                crate::api::SESSION_COOKIE
+            ),
+        )],
+        Redirect::to("/ui/login"),
+    )
+        .into_response()
+}
+
+// ================= dashboard =================
+
+async fn dashboard(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Query(f): Query<Flash>,
+) -> Html<String> {
+    let cas = state.storage.list_cas().unwrap_or_default();
+    let mut roas = 0usize;
+    let mut anns = 0i64;
+    for ca in &cas {
+        roas += state.storage.list_roas(ca.id).map(|v| v.len()).unwrap_or(0);
+        anns += state.storage.count_announcements(ca.id).unwrap_or(0);
+    }
+    let cas_active = cas
+        .iter()
+        .filter(|c| c.status == crate::model::CaStatus::Active)
+        .count();
+    render(&DashboardPage {
+        user: &user.0.name,
+        admin: user.0.is_admin(),
+        msg: f.msg(),
+        err: f.err(),
+        cas_total: cas.len(),
+        cas_active,
+        roas_total: roas,
+        anns_total: anns,
+        uptime: fmt_dur(crate::model::now() - state.started_at),
+        repo_base: state.config.repo_https_base.clone(),
+        cas: cas.iter().map(CaRow::from_ca).collect(),
+    })
+}
+
+// ================= CAs =================
+
+async fn cas_page(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Query(q): Query<CasQuery>,
+) -> Html<String> {
+    let cas = state.storage.list_cas().unwrap_or_default();
+    render(&CasPage {
+        user: &user.0.name,
+        admin: user.0.is_admin(),
+        msg: q.flash.msg(),
+        err: q.flash.err(),
+        show_new: q.new.is_some(),
+        cas: cas.iter().map(CaRow::from_ca).collect(),
+    })
+}
+
+#[derive(Deserialize)]
+struct CasQuery {
+    #[serde(flatten)]
+    flash: Flash,
+    new: Option<String>,
+}
+
+async fn cas_new(user: UiUser) -> Redirect {
+    let _ = user;
+    redir("/ui/cas?new=1")
+}
+
+#[derive(Deserialize)]
+struct CreateCaForm {
+    handle: String,
+    name: Option<String>,
+    parent_kind: Option<String>,
+    parent_ca_id: Option<String>,
+}
+
+async fn create_ca_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Form(form): Form<CreateCaForm>,
+) -> Response {
+    let back = "/ui/cas";
+    let kind = form
+        .parent_kind
+        .as_deref()
+        .and_then(crate::model::ParentKind::parse);
+    let parent_ca_id = form
+        .parent_ca_id
+        .as_deref()
+        .and_then(|s| s.trim().parse::<i64>().ok());
+    let new = crate::ca::NewCa {
+        handle: form.handle.trim().to_string(),
+        name: form
+            .name
+            .clone()
+            .unwrap_or_else(|| form.handle.trim().to_string()),
+        repo_rsync_base: None,
+        repo_https_base: None,
+        parent_kind: kind,
+        parent_ca_id,
+    };
+    match crate::ca::create_ca(&state, &new) {
+        Ok(ca) => {
+            state.audit(Some(ca.id), &user.0.name, "ca.create", &ca.handle);
+            redir_msg(
+                &format!("/ui/cas/{}?tab=exchange", ca.handle),
+                "CA created — configure exchange or bootstrap below",
+            )
+            .into_response()
+        }
+        Err(e) => redir_err(back, &e.to_string()).into_response(),
+    }
+}
+
+// ================= CA detail =================
+
+#[derive(Deserialize)]
+struct CaQuery {
+    #[serde(flatten)]
+    flash: Flash,
+    tab: Option<String>,
+}
+
+async fn ca_page(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+    Query(q): Query<CaQuery>,
+) -> Response {
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    let tab = q.tab.unwrap_or_else(|| "overview".into());
+    let children: Vec<CaMini> = state
+        .storage
+        .list_children(ca.id)
+        .unwrap_or_default()
+        .iter()
+        .map(|c| CaMini {
+            handle: c.handle.clone(),
+            status: c.status.as_str().to_string(),
+        })
+        .collect();
+    let ca_v = ca_view(&ca);
+
+    let roas = state
+        .storage
+        .list_roas(ca.id)
+        .unwrap_or_default()
+        .iter()
+        .map(|r| RoaView {
+            id: r.id,
+            asn: r.asn,
+            prefixes: r
+                .prefixes
+                .iter()
+                .map(|p| PfxView {
+                    prefix: p.prefix.clone(),
+                    max_length: p.max_length.map(|m| m.to_string()).unwrap_or_default(),
+                })
+                .collect(),
+            comment: r.comment.clone(),
+            created: fmt_ts(r.created_at),
+        })
+        .collect();
+
+    let objects = state
+        .storage
+        .list_repo_objects(ca.id)
+        .unwrap_or_default()
+        .iter()
+        .map(|o| ObjView {
+            filename: o.filename.clone(),
+            kind: o.kind.clone(),
+            hash: hex::encode(&o.content_hash[..8.min(o.content_hash.len())]),
+            size: o.content.len(),
+            uri: o.uri.clone(),
+            updated: fmt_ts(o.updated_at),
+        })
+        .collect();
+
+    let suggestions = crate::bgp::suggestions(&state, ca.id)
+        .unwrap_or_default()
+        .iter()
+        .map(|s| SuggView {
+            prefix: s.prefix.clone(),
+            asn: s.asn,
+            max_length: s.max_length.map(|m| m.to_string()).unwrap_or_default(),
+            seen: s.seen,
+            last_seen: fmt_ts(s.last_seen),
+            covered: s.covered,
+        })
+        .collect();
+
+    let announcements = crate::bgp::announcements(&state, ca.id, 100)
+        .unwrap_or_default()
+        .iter()
+        .map(|a| AnnView {
+            prefix: a.prefix.clone(),
+            origin_asn: a.origin_asn,
+            as_path: a.as_path.clone(),
+            peer: a.peer.clone(),
+            last_seen: fmt_ts(a.last_seen),
+            updates: a.updates,
+        })
+        .collect();
+
+    let audit = crate::audit::for_ca(&state.storage, ca.id, 100)
+        .unwrap_or_default()
+        .iter()
+        .map(|a| AuditView {
+            ts: fmt_ts(a.ts),
+            user: a.user.clone(),
+            action: a.action.clone(),
+            details: a.details.clone(),
+        })
+        .collect();
+
+    render(&CaPage {
+        user: &user.0.name,
+        admin: user.0.is_admin(),
+        msg: q.flash.msg(),
+        err: q.flash.err(),
+        tab,
+        ca: ca_v,
+        children,
+        roas,
+        ex: ex_view(&state, ca.id),
+        objects,
+        suggestions,
+        announcements,
+        audit,
+    })
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct BootstrapForm {
+    asn: String,
+    ipv4: String,
+    ipv6: String,
+}
+
+async fn bootstrap_form(
+    State(state): State<Arc<AppState>>,
+    _user: UiUser,
+    Path(handle): Path<String>,
+    Form(form): Form<BootstrapForm>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}?tab=exchange");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    let res = crate::model::Resources {
+        asn: parse_csv(&form.asn),
+        ipv4: parse_csv(&form.ipv4),
+        ipv6: parse_csv(&form.ipv6),
+    };
+    if res.is_empty() {
+        return redir_err(&back, "provide at least one resource").into_response();
+    }
+    match crate::ca::bootstrap_self_signed(&state, ca.id, &res) {
+        Ok(_) => {
+            kick_publish(&state, ca.id);
+            redir_msg(&back, "trust anchor bootstrapped; publishing").into_response()
+        }
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct StatusForm {
+    status: String,
+}
+
+async fn status_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+    Form(form): Form<StatusForm>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}");
+    let Some(status) = crate::model::CaStatus::parse(&form.status) else {
+        return redir_err(&back, "invalid status").into_response();
+    };
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    match crate::ca::set_status(&state, ca.id, status, &user.0.name) {
+        Ok(_) => redir_msg(&back, &format!("status → {}", status.as_str())).into_response(),
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+async fn delete_ca_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+) -> Response {
+    if !user.0.is_admin() {
+        return redir_err("/ui/cas", "admin required").into_response();
+    }
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    match crate::ca::delete_ca(&state, ca.id, &user.0.name) {
+        Ok(()) => redir_msg("/ui/cas", "CA deleted").into_response(),
+        Err(e) => redir_err(&format!("/ui/cas/{handle}"), &e.to_string()).into_response(),
+    }
+}
+
+// ================= exchange =================
+
+async fn exchange_start(
+    State(state): State<Arc<AppState>>,
+    _user: UiUser,
+    Path(handle): Path<String>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}?tab=exchange");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    let empty = crate::model::Resources::default();
+    match crate::ca::prepare_exchange(&state, ca.id, &empty) {
+        Ok(_) => {
+            kick_publish(&state, ca.id);
+            redir_msg(&back, "exchange prepared").into_response()
+        }
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+async fn download_child_request(
+    State(state): State<Arc<AppState>>,
+    _user: UiUser,
+    Path(handle): Path<String>,
+) -> Response {
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    match crate::ca::exchange::child_request_xml(&state, ca.id) {
+        Ok(xml) => ([(axum::http::header::CONTENT_TYPE, "application/xml")], xml).into_response(),
+        Err(e) => {
+            redir_err(&format!("/ui/cas/{handle}?tab=exchange"), &e.to_string()).into_response()
+        }
+    }
+}
+
+async fn download_csr(
+    State(state): State<Arc<AppState>>,
+    _user: UiUser,
+    Path(handle): Path<String>,
+) -> Response {
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    match crate::ca::exchange::csr_der(&state, ca.id) {
+        Ok(der) => (
+            [(axum::http::header::CONTENT_TYPE, "application/pkcs10")],
+            der,
+        )
+            .into_response(),
+        Err(e) => {
+            redir_err(&format!("/ui/cas/{handle}?tab=exchange"), &e.to_string()).into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct XmlForm {
+    xml: String,
+}
+
+async fn exchange_response(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+    Form(form): Form<XmlForm>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}?tab=exchange");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    match crate::ca::exchange::import_parent_response(&state, ca.id, &form.xml, &user.0.name) {
+        Ok(_) => redir_msg(&back, "parent response imported; CSR generated").into_response(),
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CertForm {
+    cert: String,
+}
+
+async fn exchange_cert(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+    Form(form): Form<CertForm>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}?tab=exchange");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    let der = match decode_cert(&form.cert) {
+        Ok(d) => d,
+        Err(e) => return redir_err(&back, &e).into_response(),
+    };
+    match crate::ca::exchange::import_cert(&state, ca.id, der, &user.0.name) {
+        Ok(_) => {
+            kick_publish(&state, ca.id);
+            redir_msg(&back, "certificate imported; CA active").into_response()
+        }
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+fn decode_cert(input: &str) -> std::result::Result<Vec<u8>, String> {
+    use base64::Engine;
+    let s = input.trim();
+    if s.starts_with("-----BEGIN") {
+        let b64: String = s
+            .lines()
+            .filter(|l| !l.starts_with("-----"))
+            .collect::<String>();
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("bad PEM: {e}"))
+    } else {
+        base64::engine::general_purpose::STANDARD
+            .decode(s)
+            .map_err(|e| format!("bad base64: {e}"))
+    }
+}
+
+#[derive(Deserialize)]
+struct ServiceUriForm {
+    service_uri: String,
+}
+
+async fn service_uri_form(
+    State(state): State<Arc<AppState>>,
+    _user: UiUser,
+    Path(handle): Path<String>,
+    Form(form): Form<ServiceUriForm>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}?tab=exchange");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    match crate::ca::exchange::set_service_uri(&state, ca.id, form.service_uri.trim()) {
+        Ok(()) => redir_msg(&back, "service URI saved").into_response(),
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+async fn prov_issue_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}?tab=exchange");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    match crate::ca::exchange::provisioning_issue(&state, ca.id, None, &user.0.name).await {
+        Ok(_) => {
+            kick_publish(&state, ca.id);
+            redir_msg(&back, "certificate issued by parent").into_response()
+        }
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+// ================= ROAs =================
+
+#[derive(Deserialize)]
+struct AddRoaForm {
+    asn: String,
+    prefixes: String,
+    comment: Option<String>,
+}
+
+async fn add_roa_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+    Form(form): Form<AddRoaForm>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}?tab=roas");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    let Ok(asn) = form.asn.trim().parse::<u32>() else {
+        return redir_err(&back, "invalid ASN").into_response();
+    };
+    let mut prefixes = Vec::new();
+    for line in form.prefixes.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        let p = it.next().unwrap_or("");
+        let ml = it.next().and_then(|m| m.parse::<u8>().ok());
+        if crate::model::parse_prefix(p).is_err() {
+            return redir_err(&back, &format!("invalid prefix {p:?}")).into_response();
+        }
+        prefixes.push(crate::model::RoaPrefix {
+            prefix: p.to_string(),
+            max_length: ml,
+        });
+    }
+    if prefixes.is_empty() {
+        return redir_err(&back, "no prefixes given").into_response();
+    }
+    match crate::ca::add_roa(
+        &state,
+        ca.id,
+        asn,
+        prefixes,
+        form.comment.as_deref().unwrap_or(""),
+        &user.0.name,
+    ) {
+        Ok(_) => {
+            kick_publish(&state, ca.id);
+            redir_msg(&back, "ROA added").into_response()
+        }
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+async fn delete_roa_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(id): Path<i64>,
+) -> Response {
+    match crate::ca::delete_roa(&state, id, &user.0.name) {
+        Ok(r) => {
+            kick_publish(&state, r.ca_id);
+            let handle = state
+                .ca_by_id(r.ca_id)
+                .map(|c| c.handle)
+                .unwrap_or_default();
+            redir_msg(&format!("/ui/cas/{handle}?tab=roas"), "ROA deleted").into_response()
+        }
+        Err(e) => redir_err("/ui/cas", &e.to_string()).into_response(),
+    }
+}
+
+// ================= audit =================
+
+async fn audit_page(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Query(f): Query<Flash>,
+) -> Html<String> {
+    let entries = crate::audit::recent(&state.storage, 300).unwrap_or_default();
+    let cas: std::collections::HashMap<i64, String> = state
+        .storage
+        .list_cas()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| (c.id, c.handle))
+        .collect();
+    render(&AuditPage {
+        user: &user.0.name,
+        admin: user.0.is_admin(),
+        msg: f.msg(),
+        err: f.err(),
+        entries: entries
+            .iter()
+            .map(|a| AuditRow {
+                ts: fmt_ts(a.ts),
+                user: a.user.clone(),
+                ca_handle: a
+                    .ca_id
+                    .and_then(|id| cas.get(&id).cloned())
+                    .unwrap_or_default(),
+                action: a.action.clone(),
+                details: a.details.clone(),
+            })
+            .collect(),
+    })
+}
+
+// ================= admin =================
+
+fn require_admin(user: &UiUser) -> bool {
+    user.0.is_admin()
+}
+
+async fn admin_page(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Query(q): Query<AdminQuery>,
+) -> Response {
+    if !require_admin(&user) {
+        return redir_err("/ui/", "admin required").into_response();
+    }
+    let users = state
+        .storage
+        .list_users()
+        .unwrap_or_default()
+        .iter()
+        .map(|u| UserView {
+            id: u.id,
+            username: u.username.clone(),
+            role: u.role.clone(),
+            created: fmt_ts(u.created_at),
+        })
+        .collect();
+    let tokens = state
+        .storage
+        .list_tokens()
+        .unwrap_or_default()
+        .iter()
+        .map(|t| TokenView {
+            id: t.id,
+            name: t.name.clone(),
+            prefix: t.prefix.clone(),
+            created: fmt_ts(t.created_at),
+            last_used: t.last_used.map(fmt_ts).unwrap_or_else(|| "never".into()),
+        })
+        .collect();
+    let backups = state
+        .storage
+        .list_backups(50)
+        .unwrap_or_default()
+        .iter()
+        .map(|b| BackupView {
+            ts: fmt_ts(b.ts),
+            destination: b.destination.clone(),
+            location: b.location.clone(),
+            size: fmt_size(b.size_bytes),
+            encrypted: b.encrypted,
+            status: b.status.clone(),
+            error: b.error.clone().unwrap_or_default(),
+        })
+        .collect();
+    let cas: std::collections::HashMap<i64, String> = state
+        .storage
+        .list_cas()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| (c.id, c.handle))
+        .collect();
+    let notifications = state
+        .storage
+        .recent_notifications(50)
+        .unwrap_or_default()
+        .iter()
+        .map(|n| NotifView {
+            ts: fmt_ts(n.ts),
+            kind: n.kind.clone(),
+            ca_handle: n
+                .ca_id
+                .and_then(|id| cas.get(&id).cloned())
+                .unwrap_or_default(),
+            payload: n.payload_json.chars().take(160).collect(),
+        })
+        .collect();
+    render(&AdminPage {
+        user: &user.0.name,
+        admin: true,
+        msg: q.flash.msg(),
+        err: q.flash.err(),
+        users,
+        tokens,
+        backups,
+        notifications,
+        new_token: q.token.unwrap_or_default(),
+    })
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct AdminQuery {
+    #[serde(flatten)]
+    flash: Flash,
+    token: Option<String>,
+}
+
+fn fmt_size(bytes: i64) -> String {
+    let b = bytes.max(0) as f64;
+    if b >= 1_048_576.0 {
+        format!("{:.1} MiB", b / 1_048_576.0)
+    } else if b >= 1024.0 {
+        format!("{:.1} KiB", b / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+#[derive(Deserialize)]
+struct UserForm {
+    username: String,
+    password: String,
+    role: Option<String>,
+}
+
+async fn create_user_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Form(form): Form<UserForm>,
+) -> Response {
+    let back = "/ui/admin";
+    if !require_admin(&user) {
+        return redir_err(back, "admin required").into_response();
+    }
+    if form.username.trim().is_empty() || form.password.len() < 8 {
+        return redir_err(back, "username required, password ≥ 8 chars").into_response();
+    }
+    let hash = auth::hash_password(&form.password);
+    let role = form.role.unwrap_or_else(|| "user".into());
+    match state
+        .storage
+        .insert_user(form.username.trim(), &hash, &role)
+    {
+        Ok(_) => {
+            state.audit(None, &user.0.name, "user.create", form.username.trim());
+            redir_msg(back, "user created").into_response()
+        }
+        Err(e) => redir_err(back, &e.to_string()).into_response(),
+    }
+}
+
+async fn delete_user_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(id): Path<i64>,
+) -> Response {
+    if !require_admin(&user) {
+        return redir_err("/ui/admin", "admin required").into_response();
+    }
+    let _ = state.storage.delete_user(id);
+    state.audit(None, &user.0.name, "user.delete", &id.to_string());
+    redir_msg("/ui/admin", "user deleted").into_response()
+}
+
+#[derive(Deserialize)]
+struct TokenForm {
+    name: String,
+}
+
+async fn create_token_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Form(form): Form<TokenForm>,
+) -> Response {
+    let back = "/ui/admin";
+    if !require_admin(&user) {
+        return redir_err(back, "admin required").into_response();
+    }
+    let token = auth::new_token("xrg");
+    let hash = auth::token_hash(&token);
+    match state.storage.insert_token(form.name.trim(), &hash) {
+        Ok(_) => {
+            state.audit(None, &user.0.name, "token.create", form.name.trim());
+            // Token shown once via redirect.
+            Redirect::to(&format!("/ui/admin?token={}", enc(&token))).into_response()
+        }
+        Err(e) => redir_err(back, &e.to_string()).into_response(),
+    }
+}
+
+async fn revoke_token_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(id): Path<i64>,
+) -> Response {
+    if !require_admin(&user) {
+        return redir_err("/ui/admin", "admin required").into_response();
+    }
+    let _ = state.storage.revoke_token(id);
+    state.audit(None, &user.0.name, "token.revoke", &id.to_string());
+    redir_msg("/ui/admin", "token revoked").into_response()
+}
+
+async fn run_backup_form(State(state): State<Arc<AppState>>, user: UiUser) -> Response {
+    if !require_admin(&user) {
+        return redir_err("/ui/admin", "admin required").into_response();
+    }
+    match crate::backup::run_backup(&state).await {
+        Ok(done) => {
+            state.audit(None, &user.0.name, "backup.run", &done.join(","));
+            redir_msg("/ui/admin", "backup completed").into_response()
+        }
+        Err(e) => redir_err("/ui/admin", &e.to_string()).into_response(),
+    }
+}

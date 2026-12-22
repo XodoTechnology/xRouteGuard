@@ -1,0 +1,8 @@
+/target
+/data
+/backups
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+xrouteguard.toml

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}CAs — xRouteGuard{% endblock %}
+{% block nav_cas %}on{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between">
+  <h1 style="margin:0">Certificate Authorities</h1>
+  <a class="btn" href="/ui/cas/new">+ New CA</a>
+</div>
+
+{% if show_new %}
+<div class="card" style="margin-top:14px">
+<h2>New CA</h2>
+<form method="post" action="/ui/cas">
+  <div class="grid">
+    <div>
+      <label>Handle (a-z 0-9 -)</label>
+      <input name="handle" type="text" required placeholder="acme">
+    </div>
+    <div>
+      <label>Name</label>
+      <input name="name" type="text" placeholder="Acme Corp">
+    </div>
+    <div>
+      <label>Parent kind</label>
+      <select name="parent_kind">
+        <option value="self_signed">Self-signed trust anchor</option>
+        <option value="manual">Manual exchange (RFC 8183)</option>
+        <option value="provisioning">Provisioning (RFC 6492)</option>
+        <option value="local">Local parent CA</option>
+      </select>
+    </div>
+    <div>
+      <label>Local parent CA (only for kind=local)</label>
+      <input name="parent_ca_id" type="number" placeholder="CA id">
+    </div>
+  </div>
+  <div style="margin-top:14px"><button type="submit">Create</button>
+    <a class="btn ghost" href="/ui/cas">Cancel</a></div>
+</form>
+</div>
+{% endif %}
+
+<div class="card" style="margin-top:14px">
+<table>
+<tr><th>Handle</th><th>Name</th><th>Status</th><th>Parent</th><th>Manifest</th><th>RRDP serial</th><th>Updated</th></tr>
+{% for c in cas %}
+<tr>
+  <td><a href="/ui/cas/{{ c.handle }}"><code>{{ c.handle }}</code></a></td>
+  <td>{{ c.name }}</td>
+  <td><span class="badge b-{{ c.status }}">{{ c.status }}</span></td>
+  <td><span class="badge b-{{ c.parent_kind }}">{{ c.parent_kind }}</span></td>
+  <td class="mono">{{ c.manifest_number }}</td>
+  <td class="mono">{{ c.rrdp_serial }}</td>
+  <td class="muted small">{{ c.updated }}</td>
+</tr>
+{% else %}
+<tr><td colspan="7" class="muted">No CAs yet.</td></tr>
+{% endfor %}
+</table>
+</div>
+{% endblock %}
