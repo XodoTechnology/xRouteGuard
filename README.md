@@ -13,14 +13,19 @@ through a web UI, REST API and Prometheus metrics.
 
 - **RPKI CA** — trust anchors, intermediate CAs, local children; RSA-2048
   keys generated and stored in the database (aws-lc-rs, no external HSM needed)
-- **ROA management** — create/delete Route Origin Authorizations per CA with
-  prefix + maxLength + ASN, validated against the CA's allocated resources
-- **Parent/child exchange** — RFC 8183 ID-exchange (`child_request` /
-  `parent_response` CMS messages) and RFC 6492 provisioning protocol
-  (list / issue / revoke) client, plus serving parent-side responses
+- **ROA + ASPA management** — create/delete Route Origin Authorizations and
+  ASPA provider authorizations (RFC 6493), validated against the CA's
+  allocated resources
+- **Parent/child exchange, both directions** — RFC 8183 ID-exchange
+  (`child_request` / `parent_response`) and RFC 6492 provisioning protocol
+  (list / issue / revoke): xRouteGuard can run as a child requesting
+  certificates *and* as a parent accepting child requests, issuing certs
+  from CSRs and serving provisioning to children
 - **Publication server** — serves the RPKI repository layout over HTTPS
-  (`ca.cer`, `crl.der`, ROAs, child certs, `manifest.xml`) with correct
-  content types; RRDP (RFC 8182) snapshot/delta/notification support
+  (`ca.cer`, `crl.der`, ROAs, ASPAs, child certs, `manifest.xml`) with
+  correct content types; RRDP (RFC 8182) snapshot/delta/notification
+  support; optional mirroring of the whole repository (incl. RRDP) to
+  S3-compatible object storage for CDN/bucket hosting
 - **Durable state** — all state lives in a single SQLite database; dirty
   flags persist across restarts so publishes resume without resyncing, and
   RRDP session/serial counters survive restarts
@@ -91,6 +96,7 @@ overridden with `XR_*` environment variables. Highlights:
 | `[bgp]` | RIPE RIS Live collection for ROA suggestions |
 | `[notify]` | Webhook URL for events + cert-expiry warnings |
 | `[backup]` | Schedule, destinations (`local`, `s3`), retention, encryption |
+| `[publish]` | Optional S3 mirror of published repositories (`s3_bucket`, …) |
 
 ## Repository layout
 
@@ -100,8 +106,10 @@ Each CA publishes under its own directory (e.g. `/rpki/<handle>/`):
 ca.cer            CA certificate (self-signed or issued by parent)
 crl.der           RFC 5280 CRL signed by the CA
 roa-<id>.asa      Route Origin Authorizations
-manifest.xml      RFC 6486 manifest (CMS/DER signed object)
-child-certs/      locally issued child CA certificates
+aspa-<id>.asa     ASPA provider authorizations (RFC 6493)
+child-*.cer       locally issued child CA certificates
+xchild-*.cer      certificates issued to external children (RFC 8183/6492)
+manifest.xml      RFC 9286 manifest (CMS/DER signed object)
 rrdp/
   notification.xml  RRDP notification file
   snapshot.xml      full snapshot (every N publishes)
@@ -120,13 +128,21 @@ GET    /api/v1/cas                       list CAs
 POST   /api/v1/cas                       create CA
 GET    /api/v1/cas/{h}                   CA detail (+ children)
 POST   /api/v1/cas/{h}/bootstrap         self-signed TA bootstrap
-POST   /api/v1/cas/{h}/roas              add ROA      DELETE .../roas/{id}
+POST   /api/v1/cas/{h}/roas              add ROA      DELETE /api/v1/roas/{id}
+GET    /api/v1/cas/{h}/aspas             list ASPAs  POST .../aspas
+DELETE /api/v1/aspas/{id}                delete ASPA
+POST   /api/v1/cas/{h}/exchange          start exchange
 GET    /api/v1/cas/{h}/exchange          exchange status
 GET    /api/v1/cas/{h}/exchange/child-request   RFC 8183 child request XML
 POST   /api/v1/cas/{h}/exchange/parent-response import parent response
 GET    /api/v1/cas/{h}/exchange/csr      download CSR for manual exchange
 POST   /api/v1/cas/{h}/exchange/cert     import issued certificate
 POST   /api/v1/cas/{h}/exchange/provisioning/{list,issue,revoke}
+POST   /api/v1/cas/{h}/exchange/requests submit child_request (parent role)
+GET    /api/v1/exchange-requests         list incoming requests
+POST   /api/v1/exchange-requests/{id}/{issue,reject}
+GET    /api/v1/exchange-requests/{id}/{parent-response,cert}
+POST   /api/v1/provisioning/{handle}     RFC 6492 CMS endpoint (children)
 GET    /api/v1/cas/{h}/bgp/announcements BGP view for the CA's resources
 GET    /api/v1/cas/{h}/bgp/suggestions   ROA suggestions from BGP data
 GET    /api/v1/cas/{h}/repo/objects      published objects + hashes
@@ -151,6 +167,17 @@ Old backups beyond `backup.keep` are pruned automatically.
 
 Restore stops the daemon, extracts the archive over `data_dir`, and you
 start it again — no resync needed.
+
+## Remote publication
+
+With `[publish] s3_bucket` set, every successful republish also mirrors
+the CA's entire repository directory — objects *and* `rrdp/` files — to
+`{s3_prefix}{handle}/` in the bucket (S3 or S3-compatible stores like
+MinIO via `s3_endpoint`). Remote objects that disappear locally are
+deleted, so the bucket stays an exact replica. Point validators at the
+bucket's HTTPS endpoint (or a CDN in front of it) as an alternative to
+the built-in repo server. `xrg_remote_publish_total` /
+`xrg_remote_publish_errors_total` metrics track sync health.
 
 ## Development
 

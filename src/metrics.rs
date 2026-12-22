@@ -16,6 +16,8 @@ struct Counters {
     /// ROA delta counters are derived from DB; keep publish counters here.
     publishes: u64,
     publish_errors: u64,
+    remote_publishes: u64,
+    remote_publish_errors: u64,
     bgp_messages: u64,
     http_requests: u64,
 }
@@ -87,6 +89,15 @@ impl Metrics {
         self.counters.lock().unwrap().http_requests += 1;
     }
 
+    pub fn note_remote_publish(&self, ok: bool) {
+        let mut c = self.counters.lock().unwrap();
+        if ok {
+            c.remote_publishes += 1;
+        } else {
+            c.remote_publish_errors += 1;
+        }
+    }
+
     /// Render the `/metrics` exposition.
     pub fn render(&self, storage: &Storage, config: &crate::config::Config) -> String {
         let mut out = String::with_capacity(8192);
@@ -116,6 +127,18 @@ impl Metrics {
         out.push_str("# HELP xrg_publish_errors_total Failed repository publishes.\n");
         out.push_str("# TYPE xrg_publish_errors_total counter\n");
         out.push_str(&format!("xrg_publish_errors_total {}\n", c.publish_errors));
+        out.push_str("# HELP xrg_remote_publish_total Remote (object-store) publishes.\n");
+        out.push_str("# TYPE xrg_remote_publish_total counter\n");
+        out.push_str(&format!(
+            "xrg_remote_publish_total {}\n",
+            c.remote_publishes
+        ));
+        out.push_str("# HELP xrg_remote_publish_errors_total Failed remote publishes.\n");
+        out.push_str("# TYPE xrg_remote_publish_errors_total counter\n");
+        out.push_str(&format!(
+            "xrg_remote_publish_errors_total {}\n",
+            c.remote_publish_errors
+        ));
 
         out.push_str("# HELP xrg_bgp_messages_total BGP update messages processed.\n");
         out.push_str("# TYPE xrg_bgp_messages_total counter\n");

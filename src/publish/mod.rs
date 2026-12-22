@@ -14,6 +14,7 @@
 //! rrdp/delta/<serial>.xml
 //! ```
 
+pub mod remote;
 pub mod rrdp;
 
 use crate::app::AppState;
@@ -191,6 +192,9 @@ pub fn republish(state: &Arc<AppState>, ca_id: i64) -> Result<()> {
     state.clear_dirty(ca_id);
 
     state.metrics.note_publish(&ca.handle, true);
+
+    // Mirror the repository to remote object storage (async, best-effort).
+    remote::kick_remote_sync(state, ca_id);
     Ok(())
 }
 
@@ -257,6 +261,26 @@ fn uri_string(uris: &RepoUris, file: &str) -> Result<String> {
 fn rsync_uri(uris: &RepoUris, file: &str) -> Result<Rsync> {
     Rsync::from_string(format!("{}/{file}", uris.rsync_base.trim_end_matches('/')))
         .map_err(|e| Error::crypto(format!("bad rsync URI: {e}")))
+}
+
+/// Content-Type for a repository file, used by both the built-in HTTPS
+/// repo server and the remote object-store mirror.
+pub fn content_type_for(path: &str) -> &'static str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name == "manifest.xml" {
+        "application/rpki-manifest"
+    } else if path.contains("/rrdp/") || name.ends_with(".xml") {
+        "application/xml"
+    } else if name.ends_with(".asa") {
+        // Covers both ROAs and ASPAs.
+        "application/octet-stream"
+    } else if name.ends_with(".cer") {
+        "application/pkix-cert"
+    } else if name.ends_with(".crl") || name == "crl.der" {
+        "application/pkix-crl"
+    } else {
+        "application/octet-stream"
+    }
 }
 
 // ================= CRL =================

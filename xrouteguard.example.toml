@@ -71,5 +71,17 @@ local_dir = "./backups"
 # Credentials fall back to the standard AWS chain / env vars;
 # or set s3_access_key / s3_secret_key here (prefer env vars instead).
 
+[publish]
+# Mirror each CA's published repository to S3-compatible object storage
+# after every republish — validators can then fetch from the bucket/CDN.
+# Objects land under {s3_prefix}{handle}/ including rrdp/ files; stale
+# remote objects are deleted automatically.
+# s3_bucket = "my-rpki-repo"
+# s3_prefix = "rpki/"
+# s3_endpoint = "http://minio:9000"   # omit for real AWS
+# s3_region = "us-east-1"
+# s3_access_key / s3_secret_key — or rely on XR_S3_ACCESS_KEY /
+# XR_S3_SECRET_KEY / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
+
 # UI session lifetime.
 session_hours = 168

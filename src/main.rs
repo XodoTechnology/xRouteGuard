@@ -217,9 +217,13 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
             env!("CARGO_PKG_VERSION")
         );
         tracing::info!("UI: https://{addr}/ui/  API: https://{addr}/api/v1/  repo: {prefix}/");
-        axum_server::bind_rustls(addr, rustls_config)
-            .serve(app.into_make_service())
-            .await?;
+        let handle = axum_server::Handle::new();
+        let server = axum_server::bind_rustls(addr, rustls_config).serve(app.into_make_service());
+        tokio::spawn(async move {
+            shutdown_signal().await;
+            handle.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
+        });
+        server.await?;
     } else {
         let listener = tokio::net::TcpListener::bind(addr).await?;
         tracing::info!(
@@ -230,9 +234,35 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
         if state.config.tls_cert.is_some() || state.config.tls_key.is_some() {
             tracing::warn!("only one of tls_cert/tls_key is set; serving plain HTTP");
         }
-        axum::serve(listener, app).await?;
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
     }
     Ok(())
+}
+
+/// Resolve on SIGINT or SIGTERM so `serve` shuts down cleanly under
+/// systemd/docker stop.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = term => {}
+    }
+    tracing::info!("shutdown signal received, draining connections");
 }
 
 /// Serve repository files from `{data_dir}/repo/` under the configured prefix.
@@ -253,7 +283,7 @@ async fn repo_file(
         Ok(b) => b,
         Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
-    let ctype = content_type_for(clean);
+    let ctype = xrouteguard::publish::content_type_for(clean);
     (
         [
             (header::CONTENT_TYPE, ctype),
@@ -262,21 +292,4 @@ async fn repo_file(
         bytes,
     )
         .into_response()
-}
-
-fn content_type_for(path: &str) -> &'static str {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    if name == "manifest.xml" {
-        "application/rpki-manifest"
-    } else if path.contains("/rrdp/") || name.ends_with(".xml") {
-        "application/xml"
-    } else if name.ends_with(".asa") {
-        "application/rpki-roa"
-    } else if name.ends_with(".cer") {
-        "application/pkix-cert"
-    } else if name.ends_with(".crl") || name == "crl.der" {
-        "application/pkix-crl"
-    } else {
-        "application/octet-stream"
-    }
 }

@@ -57,6 +57,9 @@ pub struct Config {
     /// Backup configuration.
     pub backup: BackupConfig,
 
+    /// Remote publication target (mirrors repo objects to object storage).
+    pub publish: PublishConfig,
+
     /// Session lifetime for UI logins (hours).
     pub session_hours: u64,
 }
@@ -119,6 +122,39 @@ pub struct BackupConfig {
     pub s3_secret_key: Option<String>,
 }
 
+/// Remote publication to an S3-compatible object store. After each
+/// republish the CA's repository tree (including RRDP files) is mirrored
+/// under `{s3_prefix}/{handle}/` so validators can fetch from a bucket/CDN.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct PublishConfig {
+    /// S3 bucket name; empty disables remote publication.
+    pub s3_bucket: String,
+    /// Key prefix inside the bucket.
+    pub s3_prefix: String,
+    /// Optional S3-compatible endpoint (e.g. MinIO `http://minio:9000`).
+    pub s3_endpoint: Option<String>,
+    /// AWS region (ignored by most S3-compatible stores).
+    pub s3_region: String,
+    /// Access key; falls back to `XR_S3_ACCESS_KEY` env / default provider chain.
+    pub s3_access_key: Option<String>,
+    /// Secret key; falls back to `XR_S3_SECRET_KEY` env / default provider chain.
+    pub s3_secret_key: Option<String>,
+}
+
+impl Default for PublishConfig {
+    fn default() -> Self {
+        PublishConfig {
+            s3_bucket: String::new(),
+            s3_prefix: "rpki/".to_string(),
+            s3_endpoint: None,
+            s3_region: "us-east-1".to_string(),
+            s3_access_key: None,
+            s3_secret_key: None,
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -137,6 +173,7 @@ impl Default for Config {
             bgp: BgpConfig::default(),
             notify: NotifyConfig::default(),
             backup: BackupConfig::default(),
+            publish: PublishConfig::default(),
             session_hours: 168,
         }
     }
@@ -247,6 +284,21 @@ impl Config {
         }
         if let Ok(v) = std::env::var("XR_BACKUP_PASSPHRASE") {
             self.backup.passphrase = Some(v);
+        }
+        if let Ok(v) = std::env::var("XR_PUBLISH_S3_BUCKET") {
+            self.publish.s3_bucket = v;
+        }
+        if let Ok(v) = std::env::var("XR_PUBLISH_S3_PREFIX") {
+            self.publish.s3_prefix = v;
+        }
+        if let Ok(v) = std::env::var("XR_PUBLISH_S3_ENDPOINT") {
+            self.publish.s3_endpoint = Some(v);
+        }
+        if let Ok(v) = std::env::var("XR_PUBLISH_S3_ACCESS_KEY") {
+            self.publish.s3_access_key = Some(v);
+        }
+        if let Ok(v) = std::env::var("XR_PUBLISH_S3_SECRET_KEY") {
+            self.publish.s3_secret_key = Some(v);
         }
     }
 
