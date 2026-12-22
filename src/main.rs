@@ -46,6 +46,18 @@ enum Cmd {
     },
     /// Print version and build metadata.
     Version,
+    /// Export the declarative config document (CAs, ROAs, ASPAs) as JSON.
+    ConfigExport {
+        /// Write to this file instead of stdout.
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// Apply a config document exported by `config-export` (GitOps).
+    /// Additive by default; the document's `prune` flag controls deletion.
+    ConfigApply {
+        /// Path to the JSON config document.
+        file: String,
+    },
 }
 
 #[tokio::main]
@@ -104,6 +116,31 @@ async fn main() -> anyhow::Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&xrouteguard::version::detail())?
             );
+            Ok(())
+        }
+        Cmd::ConfigExport { out } => {
+            let state = init_state(config).await?;
+            let doc = xrouteguard::gitops::export(&state)?;
+            let json = serde_json::to_string_pretty(&doc)?;
+            match out {
+                Some(path) => {
+                    std::fs::write(&path, format!("{json}\n"))?;
+                    eprintln!("wrote {}", path);
+                }
+                None => println!("{json}"),
+            }
+            Ok(())
+        }
+        Cmd::ConfigApply { file } => {
+            let state = init_state(config).await?;
+            let text = std::fs::read_to_string(&file)?;
+            let doc: xrouteguard::gitops::ConfigDoc = serde_json::from_str(&text)
+                .map_err(|e| anyhow::anyhow!("invalid config document: {e}"))?;
+            let rep = xrouteguard::gitops::apply(&state, &doc, "cli")?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+            if !rep.errors.is_empty() {
+                anyhow::bail!("{} error(s) during apply", rep.errors.len());
+            }
             Ok(())
         }
     }

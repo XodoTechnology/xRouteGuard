@@ -40,8 +40,24 @@ through a web UI, REST API and Prometheus metrics.
 - **BGP sync + ROV** — RIPE RIS Live websocket collector (on by default,
   `ca` mode records every announcement of a CA-covered prefix, any origin);
   per-announcement RPKI route-origin-validation status
-  (valid / invalid / not-found), ROA suggestions, and `bgp.invalid_rov`
-  webhook alerts when an unauthorized origin announces a covered prefix
+  (valid / invalid / not-found), ROA suggestions, `bgp.invalid_rov`
+  webhook alerts when an unauthorized origin announces a covered prefix,
+  and `bgp.aspa_invalid` alerts when an ASPA-authorized origin is reached
+  via an unauthorized provider (AS-path validation)
+- **Security posture report** — `/ui/security` + `GET /api/v1/security`:
+  ROV statistics across all announcements, invalid origins (hijack
+  candidates), announced prefixes lacking ROA coverage, and certificates
+  expiring within 90 days
+- **Delegation portal** — per-CA capability links let customers submit
+  RFC 8183 `child_request`s without an account; requests queue for admin
+  approval, link revocable at any time
+- **GitOps config** — `GET /api/v1/config/export` + `POST
+  /api/v1/config/apply` (or `xrouteguard config-export` /
+  `config-apply`): declarative JSON for all CAs/ROAs/ASPAs with
+  create/skip/prune diff semantics; keys and certs are never touched
+- **Multi-target publish** — `[[publish.targets]]` mirrors every CA's
+  repository to N S3-compatible stores/CDNs independently, with
+  per-target health in `/api/v1/stats`
 - **Backups** — scheduled snapshots (SQLite `VACUUM INTO` + repository
   tarball, optional AES-256-GCM encryption) to local disk and/or S3
   (including S3-compatible stores like MinIO); retention pruning;
@@ -186,6 +202,10 @@ POST   /api/v1/provisioning/{handle}     RFC 6492 CMS endpoint (children)
 GET    /api/v1/cas/{h}/bgp/announcements BGP view + ROV status per announcement
 GET    /api/v1/cas/{h}/bgp/suggestions   ROA suggestions from BGP data
 GET    /api/v1/rov?prefix=&asn=          RPKI route-origin-validation check
+GET    /api/v1/security                  BGP security posture report
+GET    /api/v1/config/export             GitOps config document (JSON)
+POST   /api/v1/config/apply              apply config document (diff semantics)
+GET|POST|DELETE /api/v1/cas/{h}/delegate delegation portal token (admin)
 POST   /api/v1/cas/{h}/publish           force repository republish
 GET    /api/v1/cas/{h}/repo/objects      published objects + hashes
 GET    /api/v1/backups                   backup history
@@ -226,6 +246,13 @@ deleted, so the bucket stays an exact replica. Point validators at the
 bucket's HTTPS endpoint (or a CDN in front of it) as an alternative to
 the built-in repo server. `xrg_remote_publish_total` /
 `xrg_remote_publish_errors_total` metrics track sync health.
+
+For federation/HA, `[[publish.targets]]` accepts any number of
+additional targets — each CA's repo is mirrored to every target after
+each publish, failures are isolated per target, and per-target health
+(`ok`, `error`, last-sync timestamp) is exposed in `/api/v1/stats` as
+`publish_targets`. The legacy `[publish] s3_*` fields still work and
+count as the first target.
 
 ## RTR (RFC 8210)
 

@@ -47,7 +47,7 @@
 <p class="muted small" style="margin-top:8px">The full token is shown once after creation — copy it immediately.</p>
 {% if new_token.len() > 0 %}
 <div class="msg msg-ok">New token: <code>{{ new_token }}</code>
-  <button class="copybtn" onclick="xrgCopy(this, '{{ new_token }}')">copy</button></div>
+  <button class="copybtn" data-copy="{{ new_token }}">copy</button></div>
 {% endif %}
 </div>
 

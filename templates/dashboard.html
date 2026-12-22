@@ -20,7 +20,7 @@
 <div class="card repobar">
   <span class="repobar-l">Repo base</span>
   <a class="repobar-v" href="{{ repo_base }}/" target="_blank"><code>{{ repo_base }}</code></a>
-  <button class="copybtn" onclick="xrgCopy(this, '{{ repo_base }}')">copy</button>
+  <button class="copybtn" data-copy="{{ repo_base }}">copy</button>
   <span class="muted small repobar-hint">validators fetch manifests, ROAs and ASPAs from this URL</span>
 </div>
 

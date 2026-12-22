@@ -73,14 +73,14 @@
     <div class="kv">
       <span class="k">rsync</span>
       <span class="v"><code>{{ ca.repo_rsync_base }}</code>
-        <button class="copybtn" onclick="xrgCopy(this, '{{ ca.repo_rsync_base }}')">copy</button></span>
+        <button class="copybtn" data-copy="{{ ca.repo_rsync_base }}">copy</button></span>
       <span class="k">https</span>
       <span class="v"><code>{{ ca.repo_https_base }}</code>
-        <button class="copybtn" onclick="xrgCopy(this, '{{ ca.repo_https_base }}')">copy</button></span>
+        <button class="copybtn" data-copy="{{ ca.repo_https_base }}">copy</button></span>
       {% if ca.notify_uri.len() > 0 %}
       <span class="k">notify</span>
       <span class="v"><code>{{ ca.notify_uri }}</code>
-        <button class="copybtn" onclick="xrgCopy(this, '{{ ca.notify_uri }}')">copy</button></span>
+        <button class="copybtn" data-copy="{{ ca.notify_uri }}">copy</button></span>
       {% endif %}
     </div>
     <h2 style="margin-top:16px">Children ({{ children.len() }})</h2>
@@ -352,6 +352,30 @@
 {% endif %}
 </div>
 {% endif %}
+
+<div class="card">
+<h2>Delegation link</h2>
+<p class="muted small">Share a capability URL with a customer so they can submit an RFC&nbsp;8183
+<code>child_request</code> without an account. Requests land in the list above for your approval.
+Treat the link like a password — anyone holding it can request a child CA.</p>
+{% if delegate_url.len() > 0 %}
+<div class="kv"><span class="k">Portal URL</span><span class="v"><code>{{ delegate_url }}</code>
+<button class="sm" type="button" data-copy="{{ delegate_url }}">copy</button></span></div>
+{% if admin %}
+<form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/delegate/revoke" style="display:inline;margin-top:8px">
+  <button class="sm danger" type="submit">Revoke link</button>
+</form>
+{% endif %}
+{% else %}
+<p class="muted small">No delegation link yet.{% if admin %} Generate one to let customers
+submit child CA requests through a public form.{% else %} Ask an admin to generate one.{% endif %}</p>
+{% if admin %}
+<form method="post" action="/ui/cas/{{ ca.handle }}/delegate/token" style="margin-top:10px">
+  <button type="submit">Generate delegation link</button>
+</form>
+{% endif %}
+{% endif %}
+</div>
 {% endif %}
 
 {% if tab == "repo" %}

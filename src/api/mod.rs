@@ -279,7 +279,14 @@ pub fn router() -> Router<Arc<AppState>> {
             get(bgp_announcements),
         )
         .route("/api/v1/cas/{handle}/bgp/suggestions", get(bgp_suggestions))
+        .route(
+            "/api/v1/cas/{handle}/delegate",
+            get(get_delegate).post(set_delegate).delete(delete_delegate),
+        )
         .route("/api/v1/rov", get(rov_check))
+        .route("/api/v1/security", get(security_report))
+        .route("/api/v1/config/export", get(config_export))
+        .route("/api/v1/config/apply", post(config_apply))
         // repo objects
         .route("/api/v1/cas/{handle}/repo/objects", get(repo_objects))
         // audit
@@ -521,6 +528,57 @@ async fn publish_now(
     crate::publish::republish(&state, ca.id)?;
     state.audit(Some(ca.id), &user.name, "ca.publish", "manual republish");
     ok(json!({"published": true}))
+}
+
+// ---- delegation portal (admin-managed capability link) ----
+
+fn delegate_json(state: &Arc<AppState>, ca: &crate::model::Ca) -> Value {
+    let tok = crate::ca::exchange_server::delegation_token(state, ca.id).unwrap_or_default();
+    json!({
+        "enabled": !tok.is_empty(),
+        "token": tok,
+        "portal_path": format!("/ui/delegate/{}?key={}", ca.handle, tok),
+    })
+}
+
+async fn get_delegate(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(handle): Path<String>,
+) -> ApiResult<Json<Value>> {
+    if !user.is_admin() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "admin required"));
+    }
+    let ca = state.ca_by_handle(&handle)?;
+    ok(delegate_json(&state, &ca))
+}
+
+async fn set_delegate(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(handle): Path<String>,
+) -> ApiResult<Json<Value>> {
+    if !user.is_admin() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "admin required"));
+    }
+    let ca = state.ca_by_handle(&handle)?;
+    crate::ca::exchange_server::set_delegation_token(&state, ca.id)?;
+    state.audit(Some(ca.id), &user.name, "delegate.token", "generated");
+    ok(delegate_json(&state, &ca))
+}
+
+async fn delete_delegate(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(handle): Path<String>,
+) -> ApiResult<Json<Value>> {
+    if !user.is_admin() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "admin required"));
+    }
+    let ca = state.ca_by_handle(&handle)?;
+    crate::ca::exchange_server::clear_delegation_token(&state, ca.id)?;
+    state.audit(Some(ca.id), &user.name, "delegate.token", "revoked");
+    ok(delegate_json(&state, &ca))
 }
 
 async fn rebootstrap(
@@ -1044,6 +1102,48 @@ async fn rov_check(
     ))
 }
 
+/// Aggregated BGP security report: ROV breakdown, top invalid origins,
+/// coverage gaps, certificate expiry, collector liveness.
+async fn security_report(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let r = crate::security::report(&state)?;
+    Ok(Json(serde_json::to_value(&r).map_err(Error::from)?))
+}
+
+// ---- gitops config ----
+
+/// Export the declarative config document (all CAs' ROAs/ASPAs).
+async fn config_export(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let doc = crate::gitops::export(&state)?;
+    Ok(Json(serde_json::to_value(&doc).map_err(Error::from)?))
+}
+
+#[derive(Deserialize)]
+struct ConfigApplyBody {
+    /// Full `xrouteguard-config` document (same shape as export output).
+    doc: crate::gitops::ConfigDoc,
+}
+
+/// Apply a declarative config document (admin). Additive by default;
+/// set `doc.prune = true` to also delete undeclared ROAs/ASPAs.
+async fn config_apply(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(body): Json<ConfigApplyBody>,
+) -> ApiResult<Json<Value>> {
+    if !user.is_admin() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "admin required"));
+    }
+    let rep = crate::gitops::apply(&state, &body.doc, &user.name)?;
+    state.audit(None, &user.name, "gitops.apply", "config document applied");
+    Ok(Json(serde_json::to_value(&rep).map_err(Error::from)?))
+}
+
 // ---- repo / audit / misc ----
 
 async fn repo_objects(
@@ -1441,6 +1541,7 @@ async fn stats(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiResult
         "aspas": aspas,
         "bgp_announcements": anns,
         "users": state.storage.list_users()?.len(),
+        "publish_targets": crate::publish::remote::target_status(&state),
         "uptime_secs": crate::model::now() - state.started_at,
     }))
 }

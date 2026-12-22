@@ -2,8 +2,8 @@
 
 use askama::Template;
 use axum::extract::{Form, FromRequestParts, Path, Query, State};
-use axum::http::header;
 use axum::http::request::Parts;
+use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -286,6 +286,7 @@ struct NotifView {
 
 const INTER_WOFF2: &[u8] = include_bytes!("../../assets/fonts/inter.woff2");
 const JETBRAINS_WOFF2: &[u8] = include_bytes!("../../assets/fonts/jetbrains-mono.woff2");
+const APP_JS: &[u8] = include_bytes!("../../assets/app.js");
 
 async fn font_inter() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "font/woff2")], INTER_WOFF2)
@@ -293,6 +294,21 @@ async fn font_inter() -> impl IntoResponse {
 
 async fn font_jetbrains() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "font/woff2")], JETBRAINS_WOFF2)
+}
+
+/// UI JavaScript — external file so the CSP stays strict (no inline
+/// scripts or handlers allowed).
+async fn app_js() -> impl IntoResponse {
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        APP_JS,
+    )
 }
 
 // ================= templates =================
@@ -353,6 +369,7 @@ struct CaPage<'a> {
     roas: Vec<RoaView>,
     aspas: Vec<AspaView>,
     ex: ExView,
+    delegate_url: String,
     requests: Vec<ReqView>,
     objects: Vec<ObjView>,
     suggestions: Vec<SuggView>,
@@ -400,6 +417,53 @@ struct HelpPage<'a> {
     msg: String,
     err: String,
     version: String,
+}
+
+#[derive(Template)]
+#[template(path = "security.html")]
+struct SecurityPage<'a> {
+    user: &'a str,
+    avatar: String,
+    admin: bool,
+    msg: String,
+    err: String,
+    version: String,
+    bgp_enabled: bool,
+    last_update: String,
+    anns_total: i64,
+    anns_withdrawn: i64,
+    cas_active: usize,
+    roas_total: usize,
+    aspas_total: usize,
+    rov_valid: usize,
+    rov_invalid: usize,
+    rov_not_found: usize,
+    invalid: Vec<SecInvalidRow>,
+    uncovered: Vec<SecUncoveredRow>,
+    expiring: Vec<SecExpRow>,
+}
+
+struct SecInvalidRow {
+    ca: String,
+    prefix: String,
+    asn: u32,
+    paths: usize,
+    updates: i64,
+    last_seen: String,
+}
+
+struct SecUncoveredRow {
+    ca: String,
+    prefix: String,
+    asn: u32,
+    updates: i64,
+    last_seen: String,
+}
+
+struct SecExpRow {
+    handle: String,
+    days_left: i64,
+    not_after: String,
 }
 
 // ================= helpers =================
@@ -532,12 +596,43 @@ fn ex_view(state: &Arc<AppState>, ca_id: i64) -> ExView {
     }
 }
 
+/// Public delegation URL for a CA, or "" when no token has been issued.
+/// `base` is the request's scheme://host so the link is directly shareable.
+fn delegate_link(state: &Arc<AppState>, ca: &crate::model::Ca, base: &str) -> String {
+    match crate::ca::exchange_server::delegation_token(state, ca.id) {
+        Some(tok) if !tok.is_empty() => format!("{}{}", base, delegate_path(ca, &tok)),
+        _ => String::new(),
+    }
+}
+
+fn delegate_path(ca: &crate::model::Ca, tok: &str) -> String {
+    format!("/ui/delegate/{}?key={}", ca.handle, tok)
+}
+
+/// scheme://host from request headers (honours X-Forwarded-Proto for TLS
+/// terminators). Falls back to a relative path when Host is absent.
+fn req_base(headers: &axum::http::HeaderMap) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if host.is_empty() {
+        return String::new();
+    }
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http");
+    format!("{proto}://{host}")
+}
+
 // ================= router =================
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/ui/static/fonts/inter.woff2", get(font_inter))
         .route("/ui/static/fonts/jetbrains-mono.woff2", get(font_jetbrains))
+        .route("/ui/static/app.js", get(app_js))
         .route("/ui/login", get(login_page).post(login_submit))
         .route("/ui/logout", post(logout))
         .route("/ui", get(dashboard))
@@ -581,6 +676,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/ui/cas/{handle}/aspas", post(add_aspa_form))
         .route("/ui/aspas/{id}/delete", post(delete_aspa_form))
         .route("/ui/audit", get(audit_page))
+        .route("/ui/security", get(security_page))
         .route("/ui/admin", get(admin_page))
         .route("/ui/help", get(help_page))
         .route("/ui/admin/users", post(create_user_form))
@@ -590,6 +686,16 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/ui/admin/backups/run", post(run_backup_form))
         .route("/ui/backups/{id}/download", get(download_backup_form))
         .route("/ui/admin/notifications/test", post(test_notification_form))
+        // Delegation portal — public, gated by per-CA capability key.
+        .route(
+            "/ui/delegate/{handle}",
+            get(delegate_page).post(delegate_submit),
+        )
+        .route("/ui/cas/{handle}/delegate/token", post(delegate_token_form))
+        .route(
+            "/ui/cas/{handle}/delegate/revoke",
+            post(delegate_revoke_form),
+        )
         .layer(tower_http::trace::TraceLayer::new_for_http())
 }
 
@@ -834,6 +940,7 @@ async fn ca_page(
     user: UiUser,
     Path(handle): Path<String>,
     Query(q): Query<CaQuery>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let ca = match state.ca_by_handle(&handle) {
         Ok(c) => c,
@@ -1044,6 +1151,7 @@ async fn ca_page(
         roas,
         aspas,
         ex: ex_view(&state, ca.id),
+        delegate_url: delegate_link(&state, &ca, &req_base(&headers)),
         requests,
         objects,
         suggestions,
@@ -1784,6 +1892,211 @@ async fn help_page(
         err: q.flash.err(),
         version: crate::version::display(),
     })
+    .into_response()
+}
+
+// ================= security =================
+
+async fn security_page(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Query(q): Query<AdminQuery>,
+) -> Response {
+    let r = match crate::security::report(&state) {
+        Ok(r) => r,
+        Err(e) => return redir_err("/ui/", &e.to_string()).into_response(),
+    };
+    let now = crate::model::now();
+    render(&SecurityPage {
+        user: &user.0.name,
+        avatar: avatar(&user.0.name),
+        admin: user.0.is_admin(),
+        msg: q.flash.msg(),
+        err: q.flash.err(),
+        version: crate::version::display(),
+        bgp_enabled: r.bgp_enabled,
+        last_update: if r.last_update > 0 {
+            format!("{} ago", fmt_dur(now - r.last_update))
+        } else {
+            "never".to_string()
+        },
+        anns_total: r.totals.announcements,
+        anns_withdrawn: r.totals.withdrawn,
+        cas_active: r.totals.active_cas,
+        roas_total: r.totals.roas,
+        aspas_total: r.totals.aspas,
+        rov_valid: r.rov.valid,
+        rov_invalid: r.rov.invalid,
+        rov_not_found: r.rov.not_found,
+        invalid: r
+            .invalid
+            .iter()
+            .map(|i| SecInvalidRow {
+                ca: i.ca_handle.clone(),
+                prefix: i.prefix.clone(),
+                asn: i.origin_asn,
+                paths: i.paths,
+                updates: i.updates,
+                last_seen: fmt_ts(i.last_seen),
+            })
+            .collect(),
+        uncovered: r
+            .uncovered
+            .iter()
+            .map(|u| SecUncoveredRow {
+                ca: u.ca_handle.clone(),
+                prefix: u.prefix.clone(),
+                asn: u.origin_asn,
+                updates: u.updates,
+                last_seen: fmt_ts(u.last_seen),
+            })
+            .collect(),
+        expiring: r
+            .expiring
+            .iter()
+            .map(|e| SecExpRow {
+                handle: e.handle.clone(),
+                days_left: e.days_left,
+                not_after: e.not_after.clone(),
+            })
+            .collect(),
+    })
+    .into_response()
+}
+
+// ================= delegation portal (public, key-gated) =================
+
+#[derive(Template)]
+#[template(path = "delegate.html")]
+struct DelegatePage {
+    handle: String,
+    key: String,
+    done: bool,
+    error: String,
+    version: String,
+}
+
+/// Public form: paste an RFC 8183 `child_request` XML. The `key` query
+/// parameter is the per-CA capability token — wrong/missing keys get a
+/// plain 404 so CA existence isn't revealed.
+async fn delegate_page(
+    State(state): State<Arc<AppState>>,
+    Path(handle): Path<String>,
+    Query(q): Query<DelegateQuery>,
+) -> Response {
+    let Some(ca) = crate::ca::exchange_server::delegation_parent(&state, &handle, &q.key) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    render(&DelegatePage {
+        handle: ca.handle.clone(),
+        key: q.key,
+        done: false,
+        error: String::new(),
+        version: crate::version::display(),
+    })
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct DelegateQuery {
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct DelegateForm {
+    key: String,
+    child_request: String,
+}
+
+async fn delegate_submit(
+    State(state): State<Arc<AppState>>,
+    Path(handle): Path<String>,
+    Form(form): Form<DelegateForm>,
+) -> Response {
+    let page = |done: bool, error: String| {
+        render(&DelegatePage {
+            handle: handle.clone(),
+            key: form.key.clone(),
+            done,
+            error,
+            version: crate::version::display(),
+        })
+        .into_response()
+    };
+    let Some(ca) = crate::ca::exchange_server::delegation_parent(&state, &handle, &form.key) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // Same throttle bucket style as logins: 5 bad submissions locks for
+    // 5 minutes (key-guessing protection).
+    let bucket = format!("delegate:{handle}");
+    if state.login_throttle_check(&bucket).is_err() {
+        return page(false, "too many attempts, try again later".into());
+    }
+    let xml = form.child_request.trim();
+    if xml.is_empty() || xml.len() > 256 * 1024 {
+        state.login_failed(&bucket);
+        return page(false, "paste the child_request XML (max 256 KiB)".into());
+    }
+    match crate::ca::exchange_server::handle_child_request(&state, ca.id, xml, "delegate-portal") {
+        Ok(req) => {
+            state.login_succeeded(&bucket);
+            state.audit(
+                Some(ca.id),
+                "delegate-portal",
+                "exchange.child_request",
+                &format!("request #{} via delegation link", req.id),
+            );
+            page(true, String::new())
+        }
+        Err(e) => {
+            state.login_failed(&bucket);
+            page(false, e.to_string())
+        }
+    }
+}
+
+// ---- admin: delegation token management ----
+
+async fn delegate_token_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+) -> Response {
+    if !require_admin(&user) {
+        return redir_err(&format!("/ui/cas/{handle}"), "admin required").into_response();
+    }
+    let Ok(ca) = state.ca_by_handle(&handle) else {
+        return redir_err("/ui/cas", "CA not found").into_response();
+    };
+    match crate::ca::exchange_server::set_delegation_token(&state, ca.id) {
+        Ok(_) => {
+            state.audit(Some(ca.id), &user.0.name, "delegate.token", "generated");
+            redir_msg(
+                &format!("/ui/cas/{handle}?tab=exchange"),
+                "delegation link ready",
+            )
+            .into_response()
+        }
+        Err(e) => redir_err(&format!("/ui/cas/{handle}"), &e.to_string()).into_response(),
+    }
+}
+
+async fn delegate_revoke_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+) -> Response {
+    if !require_admin(&user) {
+        return redir_err(&format!("/ui/cas/{handle}"), "admin required").into_response();
+    }
+    if let Ok(ca) = state.ca_by_handle(&handle) {
+        let _ = crate::ca::exchange_server::clear_delegation_token(&state, ca.id);
+        state.audit(Some(ca.id), &user.0.name, "delegate.token", "revoked");
+    }
+    redir_msg(
+        &format!("/ui/cas/{handle}?tab=exchange"),
+        "delegation link revoked",
+    )
     .into_response()
 }
 

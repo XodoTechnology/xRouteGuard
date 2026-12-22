@@ -458,6 +458,24 @@ async fn alert_sweep(state: Arc<AppState>) {
             Ok(c) => c,
             Err(_) => continue,
         };
+        // ASPA index (RFC 6493): customer_as -> authorized provider sets.
+        // Multiple ASPA objects for one customer are alternatives — a path
+        // is valid when ANY set contains the direct provider.
+        let mut aspas: std::collections::HashMap<u32, Vec<Vec<u32>>> =
+            std::collections::HashMap::new();
+        for ca in &cas {
+            if ca.status != crate::model::CaStatus::Active {
+                continue;
+            }
+            if let Ok(list) = state.storage.list_aspas(ca.id) {
+                for a in list {
+                    let mut p = a.providers.clone();
+                    p.sort_unstable();
+                    p.dedup();
+                    aspas.entry(a.customer_as).or_default().push(p);
+                }
+            }
+        }
         for ca in cas {
             if ca.status != crate::model::CaStatus::Active {
                 continue;
@@ -477,6 +495,47 @@ async fn alert_sweep(state: Arc<AppState>) {
                 // Don't alert on routes that were subsequently withdrawn.
                 if a.last_withdrawn > a.last_seen {
                     continue;
+                }
+                // ---- ASPA path check ----
+                // If the origin ASN has ASPAs, the provider that handed us
+                // the route (second-to-last ASN in the peer→origin path)
+                // must appear in one of its authorized provider sets.
+                if let Some(sets) = aspas.get(&a.origin_asn) {
+                    let parts: Vec<&str> = a.as_path.split(' ').collect();
+                    if parts.len() >= 2 {
+                        if let Ok(provider) = parts[parts.len() - 2].parse::<u32>() {
+                            if !sets.iter().any(|s| s.contains(&provider)) {
+                                use sha2::{Digest, Sha256};
+                                let fp = hex::encode(
+                                    &Sha256::digest(format!(
+                                        "aspa:{}:{}:{}",
+                                        a.prefix, a.origin_asn, provider
+                                    ))[..16],
+                                );
+                                let key = format!("bgp_aspa_alerted:{}:{}", ca.id, fp);
+                                if state.storage.get_setting(&key).ok().flatten().is_none() {
+                                    let _ = state.storage.set_setting(&key, "1");
+                                    state.notify(
+                                        "bgp.aspa_invalid",
+                                        Some(ca.id),
+                                        serde_json::json!({
+                                            "handle": ca.handle,
+                                            "prefix": a.prefix,
+                                            "origin_asn": a.origin_asn,
+                                            "provider_asn": provider,
+                                            "authorized_providers": sets.concat(),
+                                            "as_path": a.as_path,
+                                            "peer": a.peer,
+                                        }),
+                                    );
+                                    tracing::warn!(
+                                        "ASPA-invalid path: {} prefix {} origin AS{} via unauthorized provider AS{}",
+                                        ca.handle, a.prefix, a.origin_asn, provider
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
                 if rov
                     .get(&(a.prefix.clone(), a.origin_asn))

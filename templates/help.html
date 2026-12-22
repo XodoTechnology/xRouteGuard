@@ -48,9 +48,28 @@
     <h3>Backups</h3>
     <p class="small muted">Admin → Backups. Snapshots the SQLite DB + repository to local disk and/or S3 (<code>[backup.s3]</code>). Scheduled runs plus on-demand; restore via <code>xrouteguard restore</code>.</p>
     <h3>Notifications</h3>
-    <p class="small muted">Admin → Notifications. Webhook endpoints receive JSON events (CA lifecycle, ROA/ASPA changes, exchange, cert expiry warnings, test pings).</p>
+    <p class="small muted">Admin → Notifications. Webhook endpoints receive JSON events (CA lifecycle, ROA/ASPA changes, exchange, cert expiry warnings, BGP hijack alerts, test pings).</p>
+    <h3>Delegate child CAs to customers</h3>
+    <p class="small muted">CA → Exchange tab → <b>Delegation link</b>. Generates a capability URL customers can use <b>without an account</b> to submit an RFC&nbsp;8183 <code>child_request</code>. Requests land in your pending list for approval. Revoke the link any time — it takes effect immediately.</p>
+    <h3>GitOps / config-as-code</h3>
+    <p class="small muted"><code>GET /api/v1/config/export</code> dumps every CA, ROA and ASPA as a JSON document. Edit it, then <code>POST /api/v1/config/apply</code> (or <code>xrouteguard gitops apply file.json</code>) — new objects are created, existing ones skipped, undeclared ones pruned with <code>"prune": true</code>. Keys and certificates are never touched.</p>
   </div>
 </div>
+
+<div class="grid" style="margin-top:14px">
+  <div class="card">
+    <h2>Monitoring &amp; security</h2>
+    <div class="kv">
+      <span class="k">Security report</span>
+      <span class="v"><code>/ui/security</code> or <code>GET /api/v1/security</code> — ROV stats across all collected BGP announcements, invalid origins (hijack candidates), announced prefixes with no covering ROA, and certificates expiring within 90 days.</span>
+      <span class="k">BGP feed</span>
+      <span class="v">The RIS Live collector (on by default, <code>[bgp]</code>) stores announcements for your CA resources with per-route ROV status. <code>bgp.invalid_rov</code> webhooks fire once per unauthorized announcement; <code>bgp.aspa_invalid</code> fires when an ASPA-authorized origin is reached via an unauthorized provider.</span>
+      <span class="k">ROV check</span>
+      <span class="v"><code>GET /api/v1/rov?prefix=…&amp;asn=…</code> — programmatic route-origin validation against your published ROAs (valid / invalid / not-found).</span>
+      <span class="k">BGP suggestions</span>
+      <span class="v"><code>GET /api/v1/cas/{handle}/bgp/suggestions</code> — ROAs implied by live announcements, ready to accept from the BGP tab.</span>
+    </div>
+  </div>
 
 <div class="grid" style="margin-top:14px">
   <div class="card">
@@ -63,7 +82,7 @@
       <span class="k">RRDP</span>
       <span class="v">RFC 8182 snapshot/delta/notification under <code>{base}/rrdp/</code> — preferred by modern validators; works over plain HTTPS without rsync.</span>
       <span class="k">Remote publish</span>
-      <span class="v"><code>[publish]</code> mirrors each CA's whole repo (objects + rrdp/) to S3/MinIO after every republish — point a CDN or validator at the bucket.</span>
+      <span class="v"><code>[publish]</code> mirrors each CA's whole repo (objects + rrdp/) to S3/MinIO after every republish. Use <code>[[publish.targets]]</code> for <b>multiple</b> mirrors — each syncs independently and per-target health shows in <code>/api/v1/stats</code> and on the dashboard.</span>
       <span class="k">RTR</span>
       <span class="v">Point Routinator/OctoRPKI at <code>{base}/api/notify</code> (HTTPS). VRPs update on every ROA/ASPA change; serials persist across restarts.</span>
     </div>
@@ -81,7 +100,7 @@
       <span class="k">Signing backend</span>
       <span class="v"><code>[signer] backend="command"</code> delegates keygen/sign/delete to an external helper (HSM, PKCS#11, cloud KMS) — see <code>examples/signer-command.sh</code>.</span>
       <span class="k">CLI</span>
-      <span class="v"><code>xrouteguard serve|backup|restore|create-admin|version</code>. Version output includes the git SHA and dirty flag.</span>
+      <span class="v"><code>xrouteguard serve|backup|restore|create-admin|config-export|config-apply|version</code>. Version output includes the git SHA and dirty flag.</span>
       <span class="k">Config</span>
       <span class="v"><code>xrouteguard.toml</code> — see <code>xrouteguard.example.toml</code> for every option (TLS, publish, backup, signer, BGP collector, notifications).</span>
     </div>

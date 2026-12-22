@@ -23,6 +23,9 @@
       <a href="/ui/audit" class="{% block nav_audit %}{% endblock %}">
         <svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/></svg>
         <span class="lbl">Audit</span></a>
+      <a href="/ui/security" class="{% block nav_security %}{% endblock %}">
+        <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+        <span class="lbl">Security</span></a>
       {% if admin %}
       <a href="/ui/admin" class="{% block nav_admin %}{% endblock %}">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -65,6 +68,7 @@
       <a href="/ui/" data-nav="dash">Dashboard</a>
       <a href="/ui/cas" data-nav="cas">CAs</a>
       <a href="/ui/audit" data-nav="audit">Audit</a>
+      <a href="/ui/security" data-nav="security">Security</a>
       {% if admin %}<a href="/ui/admin" data-nav="admin">Admin</a>{% endif %}
       <a href="/ui/help" data-nav="help">Help</a>
     </nav>
@@ -89,43 +93,5 @@
     </footer>
   </div>
 </div>
-<script>
-function xrgCopy(btn, text) {
-  navigator.clipboard.writeText(text).then(function () {
-    var old = btn.textContent;
-    btn.textContent = 'copied';
-    btn.classList.add('copied');
-    setTimeout(function () { btn.textContent = old; btn.classList.remove('copied'); }, 1200);
-  }).catch(function () {
-    var ta = document.createElement('textarea');
-    ta.value = text; document.body.appendChild(ta); ta.select();
-    document.execCommand('copy'); ta.remove();
-  });
-}
-function xrgTheme(btn) {
-  var el = document.documentElement;
-  var next = el.dataset.theme === 'light' ? 'dark' : 'light';
-  el.dataset.theme = next;
-  try { localStorage.setItem('xrg-theme', next); } catch (e) {}
-}
-document.querySelectorAll('.v3-themebtn').forEach(function (b) {
-  b.addEventListener('click', function () { xrgTheme(b); });
-});
-(function () {
-  // Mirror the sidebar's active nav item into the mobile topbar.
-  var on = document.querySelector('.v3-rail nav a.on');
-  if (on) {
-    var tb = document.querySelector('.v3-topbar nav a[href="' + on.getAttribute('href') + '"]');
-    if (tb) tb.classList.add('on');
-  }
-  var rail = document.getElementById('rail');
-  var btn = document.getElementById('railcollapse');
-  try { if (localStorage.getItem('xrg-rail') === 'min') rail.classList.add('min'); } catch (e) {}
-  btn.addEventListener('click', function () {
-    rail.classList.toggle('min');
-    try { localStorage.setItem('xrg-rail', rail.classList.contains('min') ? 'min' : 'full'); } catch (e) {}
-  });
-})();
-</script>
 </body>
 </html>

@@ -23,6 +23,7 @@ tags:
   - name: roas
   - name: aspas
   - name: bgp
+  - name: gitops
   - name: repo
   - name: admin
   - name: system
@@ -688,6 +689,102 @@ paths:
                   asn: { type: integer }
                   rov: { type: string, enum: [valid, invalid, not-found] }
 
+  /api/v1/security:
+    get:
+      tags: [bgp]
+      summary: BGP security posture report
+      description: >-
+        Aggregates ROV statistics across all BGP announcements, lists
+        invalid origins (hijack candidates), uncovered announced prefixes
+        (missing ROAs) and certificates expiring within 90 days.
+      responses:
+        '200':
+          description: Security report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  announcements: { type: integer }
+                  valid: { type: integer }
+                  invalid: { type: integer }
+                  not_found: { type: integer }
+                  invalid_origins:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        prefix: { type: string }
+                        asn: { type: integer }
+                        peer: { type: string }
+                        first_seen: { type: integer }
+                  uncovered_prefixes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        prefix: { type: string }
+                        asn: { type: integer }
+                        count: { type: integer }
+                  expiring_certs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        handle: { type: string }
+                        days_left: { type: integer }
+
+  /api/v1/cas/{handle}/delegate:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [exchange]
+      summary: Get delegation portal status (admin)
+      responses:
+        '200':
+          description: enabled flag, token and portal path
+    post:
+      tags: [exchange]
+      summary: Generate or rotate the delegation token (admin)
+      responses:
+        '200': { description: '{"enabled": true, "token": "xrd_...", "portal_path": "/ui/delegate/{handle}?key=..."}' }
+    delete:
+      tags: [exchange]
+      summary: Revoke the delegation token (admin)
+      responses:
+        '200': { description: '{"enabled": false, ...}' }
+
+  # ---------- GitOps ----------
+  /api/v1/config/export:
+    get:
+      tags: [gitops]
+      summary: Export all CAs/ROAs/ASPAs as a declarative config document
+      responses:
+        '200':
+          description: xrouteguard-config JSON document
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kind: { type: string, example: xrouteguard-config }
+                  version: { type: integer }
+                  prune: { type: boolean }
+                  cas:
+                    type: array
+                    items: { type: object }
+  /api/v1/config/apply:
+    post:
+      tags: [gitops]
+      summary: Apply a declarative config document (diff semantics)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Apply report (created/existing CAs, added/removed ROAs+ASPAs, per-item errors)
+
   /api/v1/cas/{handle}/publish:
     parameters: [{ $ref: '#/components/parameters/Handle' }]
     post:
@@ -852,6 +949,9 @@ paths:
     get:
       tags: [system]
       summary: Aggregate statistics
+      description: >-
+        Includes `publish_targets`: per-target health for every configured
+        `[[publish.targets]]` remote mirror (ok/error/last-sync timestamp).
       responses:
         '200': { description: Stats }
 

@@ -156,6 +156,7 @@ pub struct BackupConfig {
 #[serde(default)]
 pub struct PublishConfig {
     /// S3 bucket name; empty disables remote publication.
+    /// Legacy single-target form — prefer `[[publish.targets]]`.
     pub s3_bucket: String,
     /// Key prefix inside the bucket.
     pub s3_prefix: String,
@@ -167,6 +168,69 @@ pub struct PublishConfig {
     pub s3_access_key: Option<String>,
     /// Secret key; falls back to `XR_S3_SECRET_KEY` env / default provider chain.
     pub s3_secret_key: Option<String>,
+    /// Additional publication targets — every CA's repo tree is mirrored
+    /// to each one after every publish (federation/HA).
+    #[serde(default)]
+    pub targets: Vec<PublishTarget>,
+}
+
+/// One remote publication target (S3-compatible object store).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct PublishTarget {
+    /// Display name used in status reporting (default: bucket).
+    pub name: String,
+    /// S3 bucket name.
+    pub bucket: String,
+    /// Key prefix inside the bucket.
+    pub prefix: String,
+    /// Optional S3-compatible endpoint.
+    pub endpoint: Option<String>,
+    /// AWS region.
+    pub region: String,
+    /// Access key (env `XR_S3_ACCESS_KEY`/`AWS_ACCESS_KEY_ID` fallback).
+    pub access_key: Option<String>,
+    /// Secret key (env `XR_S3_SECRET_KEY`/`AWS_SECRET_ACCESS_KEY` fallback).
+    pub secret_key: Option<String>,
+}
+
+impl Default for PublishTarget {
+    fn default() -> Self {
+        PublishTarget {
+            name: String::new(),
+            bucket: String::new(),
+            prefix: "rpki/".to_string(),
+            endpoint: None,
+            region: "us-east-1".to_string(),
+            access_key: None,
+            secret_key: None,
+        }
+    }
+}
+
+impl PublishConfig {
+    /// All effective targets: the legacy `s3_*` fields (when a bucket is
+    /// set) plus every `[[publish.targets]]` entry.
+    pub fn effective_targets(&self) -> Vec<PublishTarget> {
+        let mut out = Vec::new();
+        if !self.s3_bucket.is_empty() {
+            out.push(PublishTarget {
+                name: format!("s3:{}", self.s3_bucket),
+                bucket: self.s3_bucket.clone(),
+                prefix: self.s3_prefix.clone(),
+                endpoint: self.s3_endpoint.clone(),
+                region: self.s3_region.clone(),
+                access_key: self.s3_access_key.clone(),
+                secret_key: self.s3_secret_key.clone(),
+            });
+        }
+        for t in &self.targets {
+            if !t.bucket.is_empty() {
+                out.push(t.clone());
+            }
+        }
+        out
+    }
 }
 
 impl Default for PublishConfig {
@@ -178,6 +242,7 @@ impl Default for PublishConfig {
             s3_region: "us-east-1".to_string(),
             s3_access_key: None,
             s3_secret_key: None,
+            targets: Vec::new(),
         }
     }
 }

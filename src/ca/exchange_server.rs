@@ -154,6 +154,54 @@ pub fn handle_child_request(
         .ok_or_else(|| Error::NotFound(format!("request {id} vanished")))
 }
 
+// ================= delegation portal =================
+
+/// Setting key holding a CA's delegation token.
+fn delegate_key(ca_id: i64) -> String {
+    format!("delegate_token:{ca_id}")
+}
+
+/// The CA's delegation token, if one has been generated.
+pub fn delegation_token(state: &Arc<AppState>, ca_id: i64) -> Option<String> {
+    state
+        .storage
+        .get_setting(&delegate_key(ca_id))
+        .ok()
+        .flatten()
+}
+
+/// Generate (or rotate) a delegation token for a CA.
+pub fn set_delegation_token(state: &Arc<AppState>, ca_id: i64) -> Result<String> {
+    let tok = crate::api::auth::new_token("xrd");
+    state.storage.set_setting(&delegate_key(ca_id), &tok)?;
+    Ok(tok)
+}
+
+/// Revoke a CA's delegation token.
+pub fn clear_delegation_token(state: &Arc<AppState>, ca_id: i64) -> Result<()> {
+    state.storage.set_setting(&delegate_key(ca_id), "")?;
+    Ok(())
+}
+
+/// Validate a delegation `(handle, key)` pair → the parent CA. Returns
+/// None for unknown handle, missing token, or wrong key — callers should
+/// answer 404 without revealing which part failed.
+pub fn delegation_parent(
+    state: &Arc<AppState>,
+    handle: &str,
+    key: &str,
+) -> Option<crate::model::Ca> {
+    let ca = state.storage.get_ca_by_handle(handle).ok()??;
+    if ca.status != CaStatus::Active {
+        return None;
+    }
+    let want = delegation_token(state, ca.id)?;
+    if want.is_empty() || want != key {
+        return None;
+    }
+    Some(ca)
+}
+
 /// List exchange requests for a parent CA.
 pub fn list_requests(
     state: &Arc<AppState>,

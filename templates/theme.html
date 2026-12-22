@@ -1,12 +1,4 @@
-<script>
-/* Theme bootstrap: stored pref wins; default is dark. Runs before first paint.
-   localStorage may be unavailable (privacy modes, sandboxed previews) — never let it break theming. */
-(function(){
-  var t = 'dark';
-  try { t = localStorage.getItem('xrg-theme') || 'dark'; } catch (e) {}
-  document.documentElement.dataset.theme = t;
-})();
-</script>
+<script src="/ui/static/app.js"></script>
 <style>
 @font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;
   src:url('/ui/static/fonts/inter.woff2') format('woff2')}
