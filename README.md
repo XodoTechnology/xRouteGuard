@@ -45,6 +45,9 @@ through a web UI, REST API and Prometheus metrics.
 - **Notifications** — webhook events for ROA changes, cert expiry warnings,
   backups and exchange activity
 - **Audit log** — every mutating API/UI action recorded per CA and globally
+- **Version stamping** — builds embed the git commit SHA and dirty flag;
+  reported via `xrouteguard version`, `/api/v1/version`, `/api/v1/health`,
+  the metrics `xrg_version_info` gauge and a UI footer
 
 ## Quick start
 
@@ -163,8 +166,14 @@ GET    /api/v1/cas/{h}/bgp/announcements BGP view for the CA's resources
 GET    /api/v1/cas/{h}/bgp/suggestions   ROA suggestions from BGP data
 GET    /api/v1/cas/{h}/repo/objects      published objects + hashes
 GET    /api/v1/backups                   backup history
+POST   /api/v1/backups/run               run a backup now (admin)
+GET    /api/v1/backups/{id}/download     download backup archive (admin)
 GET    /api/v1/audit                     audit log
 GET    /api/v1/users|tokens|notifications|stats
+GET    /api/v1/cas/{h}/cert              download CA certificate (DER)
+POST   /api/v1/notifications/test        fire a test webhook notification
+GET    /api/v1/version                   version + git build info
+GET    /api/v1/health                    health + version
 ```
 
 API tokens (`xrg_...`) are created under Users & tokens in the UI; send them

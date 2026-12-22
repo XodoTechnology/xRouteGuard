@@ -8,7 +8,7 @@ use aws_lc_rs::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::rand::{self, SecureRandom};
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use object_store::aws::AmazonS3Builder;
+use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::path::Path as ObjPath;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use serde::Serialize;
@@ -235,11 +235,8 @@ async fn backup_local(state: &Arc<AppState>, bytes: &[u8], filename: &str) -> Re
     Ok(path.to_string_lossy().to_string())
 }
 
-async fn backup_s3(state: &Arc<AppState>, bytes: &[u8], filename: &str) -> Result<String> {
-    let cfg = &state.config.backup;
-    if cfg.s3_bucket.is_empty() {
-        return Err(Error::Config("s3_bucket not configured".into()));
-    }
+/// Build an S3 object store from backup config (shared by put/get).
+fn s3_client(cfg: &crate::config::BackupConfig) -> Result<AmazonS3> {
     let access = cfg
         .s3_access_key
         .clone()
@@ -267,9 +264,17 @@ async fn backup_s3(state: &Arc<AppState>, bytes: &[u8], filename: &str) -> Resul
             builder = builder.with_allow_http(true);
         }
     }
-    let store = builder
+    builder
         .build()
-        .map_err(|e| Error::other(format!("s3 client: {e}")))?;
+        .map_err(|e| Error::other(format!("s3 client: {e}")))
+}
+
+async fn backup_s3(state: &Arc<AppState>, bytes: &[u8], filename: &str) -> Result<String> {
+    let cfg = &state.config.backup;
+    if cfg.s3_bucket.is_empty() {
+        return Err(Error::Config("s3_bucket not configured".into()));
+    }
+    let store = s3_client(cfg)?;
 
     let path = if cfg.s3_prefix.is_empty() {
         ObjPath::from(filename)
@@ -281,6 +286,58 @@ async fn backup_s3(state: &Arc<AppState>, bytes: &[u8], filename: &str) -> Resul
         .await
         .map_err(|e| Error::other(format!("s3 put: {e}")))?;
     Ok(format!("s3://{}/{}", cfg.s3_bucket, path.as_ref()))
+}
+
+// ================= download =================
+
+/// Fetch a recorded backup's bytes from its destination.
+/// `location` is a filesystem path (local) or `s3://bucket/key` URI.
+pub async fn fetch_backup(
+    state: &Arc<AppState>,
+    row: &crate::storage::BackupRow,
+) -> Result<Vec<u8>> {
+    if row.status != "ok" || row.location.is_empty() {
+        return Err(Error::BadRequest("backup not available".into()));
+    }
+    match row.destination.as_str() {
+        "local" => {
+            let path = std::path::PathBuf::from(&row.location);
+            // Guard against path escape: must live under the backup dir.
+            let dir = state.config.backup_local_dir();
+            let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+            let base = dir.canonicalize().unwrap_or(dir.clone());
+            if !canon.starts_with(&base) {
+                return Err(Error::BadRequest("backup path outside backup dir".into()));
+            }
+            tokio::fs::read(&canon).await.map_err(Error::from)
+        }
+        "s3" => {
+            let cfg = &state.config.backup;
+            let store = s3_client(cfg)?;
+            let (bucket, key) = row
+                .location
+                .strip_prefix("s3://")
+                .and_then(|s| s.split_once('/'))
+                .ok_or_else(|| Error::BadRequest("bad s3 backup location".into()))?;
+            if bucket != cfg.s3_bucket {
+                return Err(Error::BadRequest("backup bucket mismatch".into()));
+            }
+            // object_store is bound to the configured bucket; use the key only.
+            let path = ObjPath::from(key);
+            let res = store
+                .get(&path)
+                .await
+                .map_err(|e| Error::other(format!("s3 get: {e}")))?;
+            let bytes = res
+                .bytes()
+                .await
+                .map_err(|e| Error::other(format!("s3 read: {e}")))?;
+            Ok(bytes.to_vec())
+        }
+        other => Err(Error::BadRequest(format!(
+            "cannot download backup from destination {other:?}"
+        ))),
+    }
 }
 
 // ================= restore =================
@@ -381,33 +438,9 @@ async fn prune(state: &Arc<AppState>, dest: &str) -> Result<()> {
         "s3" => {
             // List and delete oldest beyond keep.
             let cfg = &state.config.backup;
-            let access = cfg
-                .s3_access_key
-                .clone()
-                .or_else(|| std::env::var("AWS_ACCESS_KEY_ID").ok())
-                .or_else(|| std::env::var("XR_S3_ACCESS_KEY").ok());
-            let secret = cfg
-                .s3_secret_key
-                .clone()
-                .or_else(|| std::env::var("AWS_SECRET_ACCESS_KEY").ok())
-                .or_else(|| std::env::var("XR_S3_SECRET_KEY").ok());
-            let (Some(ak), Some(sk)) = (access, secret) else {
+            let Ok(store) = s3_client(cfg) else {
                 return Ok(());
             };
-            let mut builder = AmazonS3Builder::new()
-                .with_bucket_name(cfg.s3_bucket.as_str())
-                .with_region(cfg.s3_region.as_str())
-                .with_access_key_id(ak)
-                .with_secret_access_key(sk);
-            if let Some(ep) = &cfg.s3_endpoint {
-                builder = builder.with_endpoint(ep.as_str());
-                if ep.starts_with("http://") {
-                    builder = builder.with_allow_http(true);
-                }
-            }
-            let store = builder
-                .build()
-                .map_err(|e| Error::other(format!("s3 client: {e}")))?;
             let prefix = cfg.s3_prefix.trim_matches('/');
             let prefix_path = if prefix.is_empty() {
                 None

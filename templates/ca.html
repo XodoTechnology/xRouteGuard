@@ -28,6 +28,9 @@
       <div class="row" style="margin-top:6px"><span class="muted">Snapshot serial:</span> <code>{{ ca.rrdp_snapshot_serial }}</code></div>
       <div class="row" style="margin-top:6px"><span class="muted">Dirty:</span> {{ ca.dirty }}</div>
       <div class="row" style="margin-top:6px"><span class="muted">Updated:</span> <span class="muted small">{{ ca.updated }}</span></div>
+      <div class="row" style="margin-top:10px">
+        <a class="btn sm ghost" href="/api/v1/cas/{{ ca.handle }}/cert">Download certificate (DER)</a>
+      </div>
     {% else %}
       <div class="muted">No certificate yet.</div>
     {% endif %}

@@ -24,6 +24,7 @@ pub mod notify;
 pub mod publish;
 pub mod storage;
 pub mod ui;
+pub mod version;
 
 pub use config::Config;
 pub use error::{Error, Result};

@@ -243,6 +243,7 @@ struct TokenView {
     last_used: String,
 }
 struct BackupView {
+    id: i64,
     ts: String,
     destination: String,
     location: String,
@@ -264,6 +265,7 @@ struct NotifView {
 #[template(path = "login.html")]
 struct LoginPage {
     err: String,
+    version: String,
 }
 
 #[derive(Template)]
@@ -273,6 +275,7 @@ struct DashboardPage<'a> {
     admin: bool,
     msg: String,
     err: String,
+    version: String,
     cas_total: usize,
     cas_active: usize,
     roas_total: usize,
@@ -289,6 +292,7 @@ struct CasPage<'a> {
     admin: bool,
     msg: String,
     err: String,
+    version: String,
     show_new: bool,
     cas: Vec<CaRow>,
 }
@@ -300,6 +304,7 @@ struct CaPage<'a> {
     admin: bool,
     msg: String,
     err: String,
+    version: String,
     tab: String,
     ca: CaView,
     children: Vec<CaMini>,
@@ -320,6 +325,7 @@ struct AuditPage<'a> {
     admin: bool,
     msg: String,
     err: String,
+    version: String,
     entries: Vec<AuditRow>,
 }
 
@@ -330,6 +336,7 @@ struct AdminPage<'a> {
     admin: bool,
     msg: String,
     err: String,
+    version: String,
     users: Vec<UserView>,
     tokens: Vec<TokenView>,
     backups: Vec<BackupView>,
@@ -490,13 +497,18 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/ui/admin/tokens", post(create_token_form))
         .route("/ui/admin/tokens/{id}/revoke", post(revoke_token_form))
         .route("/ui/admin/backups/run", post(run_backup_form))
+        .route("/ui/backups/{id}/download", get(download_backup_form))
+        .route("/ui/admin/notifications/test", post(test_notification_form))
         .layer(tower_http::trace::TraceLayer::new_for_http())
 }
 
 // ================= auth pages =================
 
 async fn login_page(Query(f): Query<Flash>) -> Html<String> {
-    render(&LoginPage { err: f.err() })
+    render(&LoginPage {
+        err: f.err(),
+        version: crate::version::display(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -599,6 +611,7 @@ async fn dashboard(
         admin: user.0.is_admin(),
         msg: f.msg(),
         err: f.err(),
+        version: crate::version::display(),
         cas_total: cas.len(),
         cas_active,
         roas_total: roas,
@@ -622,6 +635,7 @@ async fn cas_page(
         admin: user.0.is_admin(),
         msg: q.flash.msg(),
         err: q.flash.err(),
+        version: crate::version::display(),
         show_new: q.new.is_some(),
         cas: cas.iter().map(CaRow::from_ca).collect(),
     })
@@ -852,6 +866,7 @@ async fn ca_page(
         admin: user.0.is_admin(),
         msg: q.flash.msg(),
         err: q.flash.err(),
+        version: crate::version::display(),
         tab,
         ca: ca_v,
         children,
@@ -1399,6 +1414,7 @@ async fn audit_page(
         admin: user.0.is_admin(),
         msg: f.msg(),
         err: f.err(),
+        version: crate::version::display(),
         entries: entries
             .iter()
             .map(|a| AuditRow {
@@ -1460,6 +1476,7 @@ async fn admin_page(
         .unwrap_or_default()
         .iter()
         .map(|b| BackupView {
+            id: b.id,
             ts: fmt_ts(b.ts),
             destination: b.destination.clone(),
             location: b.location.clone(),
@@ -1496,6 +1513,7 @@ async fn admin_page(
         admin: true,
         msg: q.flash.msg(),
         err: q.flash.err(),
+        version: crate::version::display(),
         users,
         tokens,
         backups,
@@ -1619,4 +1637,21 @@ async fn run_backup_form(State(state): State<Arc<AppState>>, user: UiUser) -> Re
         }
         Err(e) => redir_err("/ui/admin", &e.to_string()).into_response(),
     }
+}
+
+async fn download_backup_form(Path(id): Path<i64>) -> Response {
+    Redirect::to(&format!("/api/v1/backups/{id}/download")).into_response()
+}
+
+async fn test_notification_form(State(state): State<Arc<AppState>>, user: UiUser) -> Response {
+    if !require_admin(&user) {
+        return redir_err("/ui/admin", "admin required").into_response();
+    }
+    state.notify(
+        "test.ping",
+        None,
+        serde_json::json!({"message": "test notification", "by": user.0.name}),
+    );
+    state.audit(None, &user.0.name, "notification.test", "");
+    redir_msg("/ui/admin", "test notification queued").into_response()
 }

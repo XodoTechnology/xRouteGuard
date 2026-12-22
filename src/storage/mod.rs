@@ -1348,6 +1348,30 @@ impl Storage {
         })
     }
 
+    pub fn get_backup(&self, id: i64) -> Result<Option<BackupRow>> {
+        self.with_conn(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, ts, destination, location, size_bytes, encrypted,
+                    status, error FROM backups WHERE id=?1",
+            )?;
+            let row = stmt
+                .query_row(params![id], |r| {
+                    Ok(BackupRow {
+                        id: r.get(0)?,
+                        ts: r.get(1)?,
+                        destination: r.get(2)?,
+                        location: r.get(3)?,
+                        size_bytes: r.get(4)?,
+                        encrypted: r.get::<_, i64>(5)? != 0,
+                        status: r.get(6)?,
+                        error: r.get(7)?,
+                    })
+                })
+                .optional()?;
+            Ok(row)
+        })
+    }
+
     // ================= misc =================
 
     /// A consistent snapshot of the database written to `dest_path`.

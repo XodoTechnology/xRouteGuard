@@ -59,23 +59,28 @@ optionally AES-256-GCM encrypted.</p>
   <button type="submit">Run backup now</button>
 </form>
 <table style="margin-top:12px">
-<tr><th>Time</th><th>Destination</th><th>Location</th><th>Size</th><th>Encrypted</th><th>Status</th><th>Error</th></tr>
+<tr><th>Time</th><th>Destination</th><th>Location</th><th>Size</th><th>Encrypted</th><th>Status</th><th>Error</th><th></th></tr>
 {% for b in backups %}
 <tr>
   <td class="muted small">{{ b.ts }}</td><td>{{ b.destination }}</td>
   <td class="mono small">{{ b.location }}</td><td class="mono">{{ b.size }}</td>
   <td>{{ b.encrypted }}</td><td><span class="badge {% if b.status == "ok" %}b-active{% else %}b-suspended{% endif %}">{{ b.status }}</span></td>
   <td class="muted small">{{ b.error }}</td>
+  <td>{% if b.status == "ok" %}<a class="btn sm ghost" href="/ui/backups/{{ b.id }}/download">Download</a>{% endif %}</td>
 </tr>
 {% else %}
-<tr><td colspan="7" class="muted">No backups recorded.</td></tr>
+<tr><td colspan="8" class="muted">No backups recorded.</td></tr>
 {% endfor %}
 </table>
 </div>
 
 <h2>Notifications</h2>
 <div class="card">
-<table>
+<form class="inline" method="post" action="/ui/admin/notifications/test">
+  <button type="submit" class="ghost sm">Send test notification</button>
+</form>
+<p class="muted small" style="margin-top:6px">Delivers a <code>test.ping</code> event to the configured webhook.</p>
+<table style="margin-top:10px">
 <tr><th>Time</th><th>Kind</th><th>CA</th><th>Payload</th></tr>
 {% for n in notifications %}
 <tr><td class="muted small">{{ n.ts }}</td><td class="mono">{{ n.kind }}</td>

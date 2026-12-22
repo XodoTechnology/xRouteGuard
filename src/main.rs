@@ -44,6 +44,8 @@ enum Cmd {
         #[arg(long)]
         password: Option<String>,
     },
+    /// Print version and build metadata.
+    Version,
 }
 
 #[tokio::main]
@@ -95,6 +97,13 @@ async fn main() -> anyhow::Result<()> {
             if std::env::var("XR_ADMIN_PASSWORD").is_err() && password.len() == 24 {
                 println!("generated password: {password}");
             }
+            Ok(())
+        }
+        Cmd::Version => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&xrouteguard::version::detail())?
+            );
             Ok(())
         }
     }
@@ -218,8 +227,9 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
             .await
             .map_err(|e| anyhow::anyhow!("TLS config failed: {e}"))?;
         tracing::info!(
-            "xRouteGuard {} listening on https://{addr}",
-            env!("CARGO_PKG_VERSION")
+            "xRouteGuard {} ({}) listening on https://{addr}",
+            env!("CARGO_PKG_VERSION"),
+            xrouteguard::version::display()
         );
         tracing::info!("UI: https://{addr}/ui/  API: https://{addr}/api/v1/  repo: {prefix}/");
         let handle = axum_server::Handle::new();
@@ -232,8 +242,9 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
     } else {
         let listener = tokio::net::TcpListener::bind(addr).await?;
         tracing::info!(
-            "xRouteGuard {} listening on http://{addr}",
-            env!("CARGO_PKG_VERSION")
+            "xRouteGuard {} ({}) listening on http://{addr}",
+            env!("CARGO_PKG_VERSION"),
+            xrouteguard::version::display()
         );
         tracing::info!("UI: http://{addr}/ui/  API: http://{addr}/api/v1/  repo: {prefix}/");
         if state.config.tls_cert.is_some() || state.config.tls_key.is_some() {

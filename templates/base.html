@@ -79,6 +79,9 @@ pre { background:var(--panel2); border:1px solid var(--line); border-radius:8px;
 {% if msg.len() > 0 %}<div class="msg msg-ok">{{ msg }}</div>{% endif %}
 {% if err.len() > 0 %}<div class="msg msg-err">{{ err }}</div>{% endif %}
 {% block content %}{% endblock %}
+<footer style="margin-top:30px;text-align:center">
+  <span class="muted small">xRouteGuard {{ version }}</span>
+</footer>
 </main>
 </body>
 </html>

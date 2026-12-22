@@ -291,10 +291,15 @@ pub fn router() -> Router<Arc<AppState>> {
         // backups
         .route("/api/v1/backups", get(list_backups))
         .route("/api/v1/backups/run", post(run_backup))
+        .route("/api/v1/backups/{id}/download", get(download_backup))
         // notifications
         .route("/api/v1/notifications", get(list_notifications))
-        // stats
+        .route("/api/v1/notifications/test", post(test_notification))
+        // CA certificate download
+        .route("/api/v1/cas/{handle}/cert", get(download_ca_cert))
+        // stats + version
         .route("/api/v1/stats", get(stats))
+        .route("/api/v1/version", get(version))
         .layer(tower_http::trace::TraceLayer::new_for_http())
 }
 
@@ -312,11 +317,11 @@ pub async fn count_request(
 // ================= handlers =================
 
 async fn health(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
-    ok(json!({
-        "ok": true,
-        "version": env!("CARGO_PKG_VERSION"),
-        "uptime_secs": crate::model::now() - state.started_at,
-    }))
+    let mut v = crate::version::detail();
+    v["ok"] = json!(true);
+    v["uptime_secs"] = json!(crate::model::now() - state.started_at);
+    v["dirty_cas"] = json!(state.storage.list_dirty_cas().map(|c| c.len()).unwrap_or(0));
+    ok(v)
 }
 
 async fn me(user: AuthUser) -> ApiResult<Json<Value>> {
@@ -1177,6 +1182,81 @@ async fn list_notifications(
         })
         .collect();
     Ok(Json(json!({"notifications": v})))
+}
+
+async fn download_backup(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> ApiResult<Response> {
+    if !user.is_admin() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "admin required"));
+    }
+    let row = state
+        .storage
+        .get_backup(id)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "backup not found"))?;
+    let bytes = crate::backup::fetch_backup(&state, &row).await?;
+    let fname = format!(
+        "xrouteguard-backup-{}.{}",
+        row.ts,
+        if row.location.ends_with(".xenc") {
+            "xenc"
+        } else {
+            "tar.gz"
+        }
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/gzip".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{fname}\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn test_notification(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    state.notify(
+        "test.ping",
+        None,
+        json!({"message": "test notification", "by": user.name}),
+    );
+    state.audit(None, &user.name, "notification.test", "");
+    ok(json!({"ok": true, "message": "test notification queued"}))
+}
+
+async fn download_ca_cert(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(handle): Path<String>,
+) -> ApiResult<Response> {
+    let ca = state.ca_by_handle(&handle)?;
+    let der = ca
+        .cert_der
+        .clone()
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "CA has no certificate"))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/pkix-cert".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}.cer\"", ca.handle),
+            ),
+        ],
+        der,
+    )
+        .into_response())
+}
+
+async fn version(_user: AuthUser) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::version::detail()))
 }
 
 async fn stats(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiResult<Json<Value>> {

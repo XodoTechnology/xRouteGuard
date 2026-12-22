@@ -26,6 +26,8 @@ struct Counters {
 pub struct Metrics {
     started_at: i64,
     version: String,
+    /// Git commit the binary was built from.
+    git_sha: String,
     counters: Mutex<Counters>,
     /// Last publish timestamp per CA handle.
     last_publish: Mutex<HashMap<String, i64>>,
@@ -43,7 +45,8 @@ impl Metrics {
     pub fn new() -> Self {
         Metrics {
             started_at: now(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
+            version: crate::version::version(),
+            git_sha: env!("XRG_GIT_SHA").to_string(),
             counters: Mutex::new(Counters::default()),
             last_publish: Mutex::new(HashMap::new()),
             ca_status: Mutex::new(HashMap::new()),
@@ -117,8 +120,8 @@ impl Metrics {
         out.push_str("# HELP xrg_version_info Build version info.\n");
         out.push_str("# TYPE xrg_version_info gauge\n");
         out.push_str(&format!(
-            "xrg_version_info{{version=\"{}\"}} 1\n",
-            self.version
+            "xrg_version_info{{version=\"{}\",git_sha=\"{}\"}} 1\n",
+            self.version, self.git_sha
         ));
 
         out.push_str("# HELP xrg_publish_total Repository publish attempts.\n");
