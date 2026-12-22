@@ -17,7 +17,10 @@ use rpki::crypto::signature::{Signature, SignatureAlgorithm};
 use rpki::crypto::signer::{KeyError, Signer, SigningError};
 use std::collections::HashMap;
 use std::fmt;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Error type for signing operations.
 #[derive(Debug)]
@@ -78,12 +81,32 @@ pub fn parse_public_key(der: &[u8]) -> Result<PublicKey> {
     PublicKey::decode(der).map_err(|e| Error::crypto(format!("invalid public key: {e}")))
 }
 
+/// Private-key storage/signing backend.
+#[derive(Clone, Debug)]
+pub enum KeyBackend {
+    /// RSA keys generated locally and stored in the database (default).
+    Db,
+    /// Signing delegated to an external helper program (HSM, PKCS#11,
+    /// cloud KMS CLI, ...). The helper protocol is:
+    ///
+    /// * `<cmd> keygen <key_ref>` → writes the SPKI DER public key to stdout
+    /// * `<cmd> sign <key_ref>`  → reads data on stdin, writes the raw
+    ///   RSA-PKCS1v1.5/SHA-256 signature to stdout
+    /// * `<cmd> delete <key_ref>` → best-effort key removal
+    ///
+    /// `key_ref` is an opaque label chosen by xRouteGuard and stored in the
+    /// `keys.private_der` column in place of key material.
+    Command { program: String },
+}
+
 /// The RPKI signer used throughout the application.
 ///
 /// Keys are addressed by their database row id ([`Signer::KeyId`] = `i64`).
-/// Parsed `aws_lc_rs` key pairs are cached in memory.
+/// Parsed `aws_lc_rs` key pairs are cached in memory. With the `command`
+/// backend, stored keys are signed by the configured helper instead.
 pub struct AppSigner {
     storage: Arc<Storage>,
+    backend: KeyBackend,
     key_cache: Mutex<HashMap<i64, Arc<rsa::KeyPair>>>,
     /// Ephemeral keys created via `create_key` (not persisted).
     ephemeral: Mutex<HashMap<i64, Arc<rsa::KeyPair>>>,
@@ -91,10 +114,14 @@ pub struct AppSigner {
     rng: rand::SystemRandom,
 }
 
+/// Timeout for external signer invocations.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl AppSigner {
-    pub fn new(storage: Arc<Storage>) -> Self {
+    pub fn new(storage: Arc<Storage>, backend: KeyBackend) -> Self {
         AppSigner {
             storage,
+            backend,
             key_cache: Mutex::new(HashMap::new()),
             ephemeral: Mutex::new(HashMap::new()),
             ephemeral_next: Mutex::new(-1),
@@ -104,12 +131,27 @@ impl AppSigner {
 
     /// Generate a key, persist it in the `keys` table and return its row id.
     pub fn create_stored_key(&self, kind: &str) -> Result<i64> {
-        let k = generate_key()?;
-        self.storage.insert_key(kind, &k.private_der, &k.public_der)
+        match &self.backend {
+            KeyBackend::Db => {
+                let k = generate_key()?;
+                self.storage.insert_key(kind, &k.private_der, &k.public_der)
+            }
+            KeyBackend::Command { program } => {
+                let key_ref = format!("xrg-{}-{}", kind, uuid::Uuid::new_v4().simple());
+                let public_der = run_command(program, "keygen", &key_ref, &[])?;
+                // Store the opaque reference where the private key would go.
+                self.storage
+                    .insert_key(kind, key_ref.as_bytes(), &public_der)
+            }
+        }
     }
 
     /// Load (and cache) the private key for a DB key id.
+    /// Only valid for the `db` backend.
     pub fn key_pair(&self, key_id: i64) -> Result<Arc<rsa::KeyPair>> {
+        if !matches!(self.backend, KeyBackend::Db) {
+            return Err(Error::crypto("key_pair() requires the db signer backend"));
+        }
         if let Some(kp) = self.key_cache.lock().unwrap().get(&key_id) {
             return Ok(kp.clone());
         }
@@ -133,11 +175,29 @@ impl AppSigner {
 
     /// Sign arbitrary data with a stored key (RSA PKCS#1 v1.5 + SHA-256).
     pub fn sign_rsa(&self, key_id: i64, data: &[u8]) -> Result<Vec<u8>> {
-        let kp = self.key_pair(key_id)?;
-        let mut sig = vec![0u8; kp.public_modulus_len()];
-        kp.sign(&signature::RSA_PKCS1_SHA256, &self.rng, data, &mut sig)
-            .map_err(|e| Error::crypto(format!("signing failed: {e}")))?;
-        Ok(sig)
+        match &self.backend {
+            KeyBackend::Db => {
+                let kp = self.key_pair(key_id)?;
+                let mut sig = vec![0u8; kp.public_modulus_len()];
+                kp.sign(&signature::RSA_PKCS1_SHA256, &self.rng, data, &mut sig)
+                    .map_err(|e| Error::crypto(format!("signing failed: {e}")))?;
+                Ok(sig)
+            }
+            KeyBackend::Command { program } => {
+                let key_ref = self.key_ref(key_id)?;
+                run_command(program, "sign", &key_ref, data)
+            }
+        }
+    }
+
+    /// The opaque key reference stored for a command-backend key.
+    fn key_ref(&self, key_id: i64) -> Result<String> {
+        let row = self
+            .storage
+            .get_key(key_id)?
+            .ok_or_else(|| Error::crypto(format!("key {key_id} not found")))?;
+        String::from_utf8(row.private_der)
+            .map_err(|_| Error::crypto(format!("key {key_id} has no command reference")))
     }
 }
 
@@ -203,27 +263,28 @@ impl Signer for AppSigner {
             return Err(SigningError::IncompatibleKey);
         }
 
-        let kp = if *key < 0 {
-            self.ephemeral
+        let sig_bytes = if *key < 0 {
+            let kp = self
+                .ephemeral
                 .lock()
                 .unwrap()
                 .get(key)
                 .cloned()
-                .ok_or(SigningError::KeyNotFound)?
+                .ok_or(SigningError::KeyNotFound)?;
+            let mut sig = vec![0u8; kp.public_modulus_len()];
+            kp.sign(
+                &signature::RSA_PKCS1_SHA256,
+                &self.rng,
+                data.as_ref(),
+                &mut sig,
+            )
+            .map_err(|e| SigningError::Signer(SignerError(e.to_string())))?;
+            sig
         } else {
-            self.key_pair(*key)
+            self.sign_rsa(*key, data.as_ref())
                 .map_err(|e| SigningError::Signer(SignerError(e.to_string())))?
         };
-
-        let mut sig = vec![0u8; kp.public_modulus_len()];
-        kp.sign(
-            &signature::RSA_PKCS1_SHA256,
-            &self.rng,
-            data.as_ref(),
-            &mut sig,
-        )
-        .map_err(|e| SigningError::Signer(SignerError(e.to_string())))?;
-        Ok(Signature::new(algorithm, sig.into()))
+        Ok(Signature::new(algorithm, sig_bytes.into()))
     }
 
     fn sign_one_off<Alg: SignatureAlgorithm, D: AsRef<[u8]> + ?Sized>(
@@ -258,4 +319,82 @@ impl Signer for AppSigner {
             .fill(target)
             .map_err(|e| SignerError(format!("rng failed: {e}")))
     }
+}
+
+// ================= external command backend =================
+
+/// Run the signer helper: `<program> <op> <key_ref>`, optional stdin data,
+/// stdout captured as raw bytes. Enforces a timeout by spawning a watchdog.
+fn run_command(program: &str, op: &str, key_ref: &str, stdin_data: &[u8]) -> Result<Vec<u8>> {
+    if program.is_empty() {
+        return Err(Error::crypto(
+            "signer backend is 'command' but signer.command is not set",
+        ));
+    }
+    let mut child = Command::new(program)
+        .arg(op)
+        .arg(key_ref)
+        .stdin(if stdin_data.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::crypto(format!("signer command spawn failed: {e}")))?;
+
+    if !stdin_data.is_empty() {
+        if let Some(mut stdin) = child.stdin.take() {
+            // Signing payloads are small (KBs); a blocking write is fine.
+            let _ = stdin.write_all(stdin_data);
+        }
+    }
+
+    // Wait with timeout: poll try_wait in a loop.
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {
+                if start.elapsed() > COMMAND_TIMEOUT {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::crypto(format!(
+                        "signer command timed out after {:?}",
+                        COMMAND_TIMEOUT
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                return Err(Error::crypto(format!("signer command wait failed: {e}")));
+            }
+        }
+    };
+
+    let mut stdout = Vec::new();
+    let mut stderr = String::new();
+    if let Some(mut o) = child.stdout.take() {
+        use std::io::Read;
+        let _ = o.read_to_end(&mut stdout);
+    }
+    if let Some(mut e) = child.stderr.take() {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let _ = e.read_to_end(&mut buf);
+        stderr = String::from_utf8_lossy(&buf).trim().to_string();
+    }
+    if !status.success() {
+        return Err(Error::crypto(format!(
+            "signer command '{op}' failed ({}): {stderr}",
+            status
+        )));
+    }
+    if stdout.is_empty() {
+        return Err(Error::crypto(format!(
+            "signer command '{op}' produced no output"
+        )));
+    }
+    Ok(stdout)
 }

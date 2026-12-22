@@ -1,0 +1,989 @@
+openapi: 3.0.3
+info:
+  title: xRouteGuard API
+  description: |
+    Self-hosted RPKI CA & publication server REST API.
+
+    **Authentication:** two credential types are accepted:
+    - `Authorization: Bearer xrg_...` — API tokens (automation)
+    - `xrg_session` cookie — browser session (set by `POST /api/v1/login`)
+
+    The RFC 6492 provisioning endpoint (`/api/v1/provisioning/{handle}`)
+    is CMS-authenticated by the child CA's IdKey and requires no session.
+  version: 0.1.0
+  license:
+    name: MIT OR Apache-2.0
+servers:
+  - url: http://localhost:8080
+    description: default HTTP listener
+tags:
+  - name: auth
+  - name: cas
+  - name: exchange
+  - name: roas
+  - name: aspas
+  - name: bgp
+  - name: repo
+  - name: admin
+  - name: system
+
+paths:
+  /api/v1/health:
+    get:
+      tags: [system]
+      summary: Health check + version
+      security: []
+      responses:
+        '200':
+          description: Service status
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+
+  /api/v1/version:
+    get:
+      tags: [system]
+      summary: Version + git build info
+      responses:
+        '200':
+          description: Build metadata
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Version' }
+
+  /api/v1/login:
+    post:
+      tags: [auth]
+      summary: Log in (sets xrg_session cookie)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        '200':
+          description: Logged in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  user: { type: string }
+                  role: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/Throttled' }
+
+  /api/v1/logout:
+    post:
+      tags: [auth]
+      summary: Log out (clears session cookie)
+      responses:
+        '200': { description: Logged out }
+
+  /api/v1/me:
+    get:
+      tags: [auth]
+      summary: Current principal
+      responses:
+        '200':
+          description: Authenticated user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { type: string }
+                  role: { type: string }
+                  via_token: { type: boolean }
+
+  # ---------- CAs ----------
+  /api/v1/cas:
+    get:
+      tags: [cas]
+      summary: List CAs
+      responses:
+        '200':
+          description: All CAs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cas:
+                    type: array
+                    items: { $ref: '#/components/schemas/Ca' }
+    post:
+      tags: [cas]
+      summary: Create a CA
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCa' }
+      responses:
+        '200':
+          description: Created CA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ca' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /api/v1/cas/{handle}:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [cas]
+      summary: CA detail (includes children)
+      responses:
+        '200':
+          description: CA detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CaDetail' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [cas]
+      summary: Delete a CA (admin)
+      responses:
+        '200': { description: Deleted }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/cas/{handle}/status:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [cas]
+      summary: Set CA status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [uninitialized, bootstrapping, pending_parent, active, suspended]
+      responses:
+        '200':
+          description: Updated CA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ca' }
+
+  /api/v1/cas/{handle}/bootstrap:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [cas]
+      summary: Bootstrap a self-signed TA certificate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resources]
+              properties:
+                resources: { $ref: '#/components/schemas/Resources' }
+      responses:
+        '200':
+          description: Bootstrapped CA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ca' }
+
+  /api/v1/cas/{handle}/rebootstrap:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [cas]
+      summary: Re-issue TA certificate with new resources (same key)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resources]
+              properties:
+                resources: { $ref: '#/components/schemas/Resources' }
+      responses:
+        '200':
+          description: Re-bootstrapped CA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ca' }
+
+  /api/v1/cas/{handle}/cert:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [cas]
+      summary: Download CA certificate (DER)
+      responses:
+        '200':
+          description: Certificate bytes
+          content:
+            application/pkix-cert:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------- Exchange (child side) ----------
+  /api/v1/cas/{handle}/exchange:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [exchange]
+      summary: Exchange status
+      responses:
+        '200':
+          description: Exchange state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExchangeInfo' }
+    post:
+      tags: [exchange]
+      summary: Start parent/child exchange (RFC 8183)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requested_resources]
+              properties:
+                requested_resources: { $ref: '#/components/schemas/Resources' }
+                service_uri: { type: string, description: 'RFC 6492 provisioning service URI' }
+      responses:
+        '200':
+          description: Updated CA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ca' }
+
+  /api/v1/cas/{handle}/exchange/child-request:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [exchange]
+      summary: Download RFC 8183 child_request XML
+      responses:
+        '200':
+          description: child_request XML
+          content:
+            application/xml:
+              schema: { type: string }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/cas/{handle}/exchange/parent-response:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [exchange]
+      summary: Import RFC 8183 parent_response XML
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [xml]
+              properties:
+                xml: { type: string, description: 'parent_response XML' }
+      responses:
+        '200':
+          description: Updated CA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ca' }
+
+  /api/v1/cas/{handle}/exchange/csr:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [exchange]
+      summary: Download CSR (manual exchange)
+      responses:
+        '200':
+          description: PEM CSR
+          content:
+            application/pem-certificate-chain:
+              schema: { type: string }
+
+  /api/v1/cas/{handle}/exchange/cert:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [exchange]
+      summary: Import issued certificate (manual exchange)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cert]
+              properties:
+                cert: { type: string, description: 'PEM or base64 DER certificate' }
+      responses:
+        '200':
+          description: Updated CA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ca' }
+
+  /api/v1/cas/{handle}/exchange/service-uri:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [exchange]
+      summary: Set RFC 6492 provisioning service URI
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [service_uri]
+              properties:
+                service_uri: { type: string }
+      responses:
+        '200':
+          description: Updated CA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ca' }
+
+  /api/v1/cas/{handle}/exchange/provisioning/list:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [exchange]
+      summary: RFC 6492 list request (as child)
+      responses:
+        '200':
+          description: Certificate classes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  classes: { type: array, items: { type: object } }
+
+  /api/v1/cas/{handle}/exchange/provisioning/issue:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [exchange]
+      summary: RFC 6492 issue request (as child)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                class_name: { type: string }
+      responses:
+        '200': { description: Issued }
+
+  /api/v1/cas/{handle}/exchange/provisioning/revoke:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [exchange]
+      summary: RFC 6492 revoke request (as child)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                class_name: { type: string }
+      responses:
+        '200': { description: Revoked }
+
+  # ---------- Exchange (parent side) ----------
+  /api/v1/cas/{handle}/exchange/requests:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [exchange]
+      summary: List incoming child requests (parent role)
+      responses:
+        '200':
+          description: Requests
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requests:
+                    type: array
+                    items: { $ref: '#/components/schemas/ExchangeRequest' }
+    post:
+      tags: [exchange]
+      summary: Submit child_request XML for processing (parent role)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [xml]
+              properties:
+                xml: { type: string, description: 'RFC 8183 child_request XML' }
+      responses:
+        '200':
+          description: Created request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExchangeRequest' }
+
+  /api/v1/exchange-requests/{id}/issue:
+    parameters: [{ $ref: '#/components/parameters/RequestId' }]
+    post:
+      tags: [exchange]
+      summary: Issue a certificate for a child request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [csr_b64, resources]
+              properties:
+                csr_b64: { type: string, description: 'Base64 DER CSR' }
+                resources: { $ref: '#/components/schemas/Resources' }
+      responses:
+        '200': { description: Issued }
+
+  /api/v1/exchange-requests/{id}/reject:
+    parameters: [{ $ref: '#/components/parameters/RequestId' }]
+    post:
+      tags: [exchange]
+      summary: Reject a child request
+      responses:
+        '200': { description: Rejected }
+
+  /api/v1/exchange-requests/{id}/parent-response:
+    parameters: [{ $ref: '#/components/parameters/RequestId' }]
+    get:
+      tags: [exchange]
+      summary: Download generated parent_response XML
+      responses:
+        '200':
+          description: parent_response XML
+          content:
+            application/xml:
+              schema: { type: string }
+
+  /api/v1/exchange-requests/{id}/cert:
+    parameters: [{ $ref: '#/components/parameters/RequestId' }]
+    get:
+      tags: [exchange]
+      summary: Download issued child certificate (DER)
+      responses:
+        '200':
+          description: Certificate bytes
+          content:
+            application/pkix-cert:
+              schema: { type: string, format: binary }
+
+  /api/v1/provisioning/{handle}:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [exchange]
+      summary: RFC 6492 provisioning endpoint (CMS-authenticated)
+      description: |
+        Receives CMS SignedData payloads from child CAs performing
+        list/issue/revoke. Authentication is via the child's IdKey
+        certificate — no session or token required.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/pkcs7-mime:
+            schema: { type: string, format: binary }
+      responses:
+        '200': { description: CMS response }
+        '401': { description: CMS authentication failed }
+
+  # ---------- ROAs ----------
+  /api/v1/cas/{handle}/roas:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [roas]
+      summary: List ROAs
+      responses:
+        '200':
+          description: ROAs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  roas:
+                    type: array
+                    items: { $ref: '#/components/schemas/Roa' }
+    post:
+      tags: [roas]
+      summary: Add a ROA
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [asn, prefixes]
+              properties:
+                asn: { type: integer, format: int32, example: 64496 }
+                prefixes:
+                  type: array
+                  items: { $ref: '#/components/schemas/RoaPrefix' }
+                comment: { type: string }
+      responses:
+        '200':
+          description: Created ROA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Roa' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /api/v1/roas/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    delete:
+      tags: [roas]
+      summary: Delete a ROA
+      responses:
+        '200': { description: Deleted }
+
+  # ---------- ASPAs ----------
+  /api/v1/cas/{handle}/aspas:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [aspas]
+      summary: List ASPAs (RFC 6493)
+      responses:
+        '200':
+          description: ASPAs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  aspas:
+                    type: array
+                    items: { $ref: '#/components/schemas/Aspa' }
+    post:
+      tags: [aspas]
+      summary: Add an ASPA
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_as, providers]
+              properties:
+                customer_as: { type: integer, format: int32 }
+                providers:
+                  type: array
+                  items: { type: integer, format: int32 }
+                comment: { type: string }
+      responses:
+        '200':
+          description: Created ASPA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Aspa' }
+
+  /api/v1/aspas/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    delete:
+      tags: [aspas]
+      summary: Delete an ASPA
+      responses:
+        '200': { description: Deleted }
+
+  # ---------- BGP ----------
+  /api/v1/cas/{handle}/bgp/announcements:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [bgp]
+      summary: BGP announcements covering CA resources
+      responses:
+        '200': { description: Announcements }
+
+  /api/v1/cas/{handle}/bgp/suggestions:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [bgp]
+      summary: ROA suggestions derived from BGP data
+      responses:
+        '200': { description: Suggested ROAs }
+
+  # ---------- Repository ----------
+  /api/v1/cas/{handle}/repo/objects:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [repo]
+      summary: Published repository objects + hashes
+      responses:
+        '200': { description: Object list }
+
+  # ---------- Admin ----------
+  /api/v1/users:
+    get:
+      tags: [admin]
+      summary: List users (admin)
+      responses:
+        '200': { description: Users }
+    post:
+      tags: [admin]
+      summary: Create user (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                role: { type: string, enum: [admin, user], default: user }
+      responses:
+        '200': { description: Created }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/users/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    delete:
+      tags: [admin]
+      summary: Delete user (admin)
+      responses:
+        '200': { description: Deleted }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/tokens:
+    get:
+      tags: [admin]
+      summary: List API tokens (admin)
+      responses:
+        '200': { description: Tokens }
+    post:
+      tags: [admin]
+      summary: Create API token (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '200':
+          description: Token (plaintext shown once)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  id: { type: integer }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/tokens/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    delete:
+      tags: [admin]
+      summary: Revoke API token (admin)
+      responses:
+        '200': { description: Revoked }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/backups:
+    get:
+      tags: [admin]
+      summary: Backup history
+      responses:
+        '200':
+          description: Backups
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  backups:
+                    type: array
+                    items: { $ref: '#/components/schemas/Backup' }
+
+  /api/v1/backups/run:
+    post:
+      tags: [admin]
+      summary: Run a backup now (admin)
+      responses:
+        '200': { description: Backup destinations }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/backups/{id}/download:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [admin]
+      summary: Download a backup archive (admin)
+      responses:
+        '200':
+          description: Archive bytes
+          content:
+            application/gzip:
+              schema: { type: string, format: binary }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/notifications:
+    get:
+      tags: [admin]
+      summary: Undelivered notifications
+      responses:
+        '200': { description: Notifications }
+
+  /api/v1/notifications/test:
+    post:
+      tags: [admin]
+      summary: Fire a test webhook notification
+      responses:
+        '200': { description: Queued }
+
+  /api/v1/audit:
+    get:
+      tags: [admin]
+      summary: Global audit log
+      responses:
+        '200': { description: Audit entries }
+
+  /api/v1/cas/{handle}/audit:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    get:
+      tags: [admin]
+      summary: Per-CA audit log
+      responses:
+        '200': { description: Audit entries }
+
+  /api/v1/stats:
+    get:
+      tags: [system]
+      summary: Aggregate statistics
+      responses:
+        '200': { description: Stats }
+
+components:
+  parameters:
+    Handle:
+      name: handle
+      in: path
+      required: true
+      schema: { type: string }
+      description: CA handle (unique identifier)
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    RequestId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+      description: Exchange request id
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Authentication required/failed
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Admin role required
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Throttled:
+      description: Too many failed login attempts
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+
+    Health:
+      type: object
+      properties:
+        ok: { type: boolean }
+        uptime_secs: { type: integer }
+        dirty_cas: { type: integer }
+        version: { type: string }
+        full: { type: string, description: 'version+git sha' }
+        git_sha: { type: string }
+        git_branch: { type: string }
+        git_dirty: { type: boolean }
+
+    Version:
+      type: object
+      properties:
+        version: { type: string }
+        full: { type: string }
+        git_sha: { type: string }
+        git_branch: { type: string }
+        git_dirty: { type: boolean }
+
+    Resources:
+      type: object
+      description: ASN/prefix resource set
+      properties:
+        asn:
+          type: array
+          items: { type: string }
+          example: ['64496', '64500-64510']
+        ipv4:
+          type: array
+          items: { type: string }
+          example: ['192.0.2.0/24']
+        ipv6:
+          type: array
+          items: { type: string }
+          example: ['2001:db8::/32']
+
+    CreateCa:
+      type: object
+      required: [handle]
+      properties:
+        handle: { type: string, example: TA }
+        name: { type: string }
+        parent_kind:
+          type: string
+          enum: [self_signed, local, manual, provisioning]
+        parent_ca_id: { type: integer, format: int64, nullable: true }
+        repo_rsync_base: { type: string }
+        repo_https_base: { type: string }
+
+    Ca:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        handle: { type: string }
+        name: { type: string }
+        status:
+          type: string
+          enum: [uninitialized, bootstrapping, pending_parent, active, suspended]
+        parent_kind: { type: string, nullable: true }
+        parent_ca_id: { type: integer, format: int64, nullable: true }
+        has_cert: { type: boolean }
+        manifest_number: { type: integer, format: int64 }
+        rrdp_serial: { type: integer, format: int64 }
+        rrdp_snapshot_serial: { type: integer, format: int64 }
+        dirty: { type: boolean }
+        resources: { $ref: '#/components/schemas/Resources', nullable: true }
+        requested_resources: { $ref: '#/components/schemas/Resources', nullable: true }
+        notify_uri: { type: string }
+        repo_https_base: { type: string }
+        repo_rsync_base: { type: string }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+
+    CaDetail:
+      allOf:
+        - $ref: '#/components/schemas/Ca'
+        - type: object
+          properties:
+            children:
+              type: array
+              items: { $ref: '#/components/schemas/Ca' }
+
+    ExchangeInfo:
+      type: object
+      properties:
+        status: { type: string }
+        has_id_cert: { type: boolean }
+        has_parent_id_cert: { type: boolean }
+        service_uri: { type: string, nullable: true }
+        parent_response_received: { type: boolean }
+
+    ExchangeRequest:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        ca_id: { type: integer, format: int64 }
+        child_handle: { type: string }
+        status: { type: string, enum: [pending, issued, rejected] }
+        created_at: { type: integer, format: int64 }
+        cert_serial: { type: string, nullable: true }
+        has_parent_response: { type: boolean }
+
+    RoaPrefix:
+      type: object
+      required: [prefix]
+      properties:
+        prefix: { type: string, example: '192.0.2.0/24' }
+        max_length: { type: integer, minimum: 0, maximum: 128, nullable: true }
+
+    Roa:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        ca_id: { type: integer, format: int64 }
+        asn: { type: integer, format: int32 }
+        prefixes:
+          type: array
+          items: { $ref: '#/components/schemas/RoaPrefix' }
+        comment: { type: string, nullable: true }
+        created_at: { type: integer, format: int64 }
+
+    Aspa:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        ca_id: { type: integer, format: int64 }
+        customer_as: { type: integer, format: int32 }
+        providers:
+          type: array
+          items: { type: integer, format: int32 }
+        comment: { type: string, nullable: true }
+        created_at: { type: integer, format: int64 }
+
+    Backup:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        ts: { type: integer, format: int64 }
+        destination: { type: string, enum: [local, s3] }
+        location: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        encrypted: { type: boolean }
+        status: { type: string, enum: [ok, error] }
+        error: { type: string, nullable: true }
+
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: API token (xrg_...)
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: xrg_session
+
+security:
+  - bearerAuth: []
+  - sessionCookie: []

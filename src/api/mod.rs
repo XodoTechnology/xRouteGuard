@@ -297,9 +297,11 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/notifications/test", post(test_notification))
         // CA certificate download
         .route("/api/v1/cas/{handle}/cert", get(download_ca_cert))
-        // stats + version
+        // stats + version + OpenAPI
         .route("/api/v1/stats", get(stats))
         .route("/api/v1/version", get(version))
+        .route("/api/v1/openapi.yaml", get(openapi_spec))
+        .route("/api/docs", get(api_docs))
         .layer(tower_http::trace::TraceLayer::new_for_http())
 }
 
@@ -1257,6 +1259,31 @@ async fn download_ca_cert(
 
 async fn version(_user: AuthUser) -> ApiResult<Json<Value>> {
     Ok(Json(crate::version::detail()))
+}
+
+const OPENAPI_YAML: &str = include_str!("../../openapi.yaml");
+
+async fn openapi_spec() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/yaml; charset=utf-8".to_string(),
+        )],
+        OPENAPI_YAML,
+    )
+        .into_response()
+}
+
+/// Interactive API docs (Scalar UI, loads the spec from this server).
+async fn api_docs() -> Response {
+    let html = r##"<!DOCTYPE html>
+<html><head><title>xRouteGuard API docs</title>
+<meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+</head><body>
+<script id="api-reference" data-url="/api/v1/openapi.yaml"></script>
+<script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+</body></html>"##;
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
 }
 
 async fn stats(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiResult<Json<Value>> {

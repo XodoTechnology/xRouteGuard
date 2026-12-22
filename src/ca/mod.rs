@@ -306,9 +306,15 @@ fn issue_from_local_parent(
 /// Suspend or resume a CA.
 pub fn set_status(state: &Arc<AppState>, ca_id: i64, status: CaStatus, user: &str) -> Result<Ca> {
     let mut ca = state.ca_by_id(ca_id)?;
+    let was_active = ca.status == CaStatus::Active;
+    let now_active = status == CaStatus::Active;
     ca.status = status;
     ca.updated_at = now();
     state.storage.update_ca(&ca)?;
+    // Keep the RTR VRP set in step with CA status.
+    if was_active != now_active {
+        crate::rtr::set_ca_vrps(state, ca_id, now_active);
+    }
     state.audit(Some(ca_id), user, "ca.status", status.as_str());
     state.metrics.set_ca_status(&ca.handle, status.as_str());
     Ok(ca)
@@ -317,6 +323,8 @@ pub fn set_status(state: &Arc<AppState>, ca_id: i64, status: CaStatus, user: &st
 /// Delete a CA and its data.
 pub fn delete_ca(state: &Arc<AppState>, ca_id: i64, user: &str) -> Result<()> {
     let ca = state.ca_by_id(ca_id)?;
+    // Withdraw its VRPs before the cascade removes the rows.
+    crate::rtr::set_ca_vrps(state, ca_id, false);
     state.storage.delete_ca(ca_id)?;
     let _ = std::fs::remove_dir_all(state.config.repo_ca_dir(&ca.handle));
     state.audit(Some(ca_id), user, "ca.delete", &ca.handle);
@@ -367,12 +375,14 @@ pub fn add_roa(
         updated_at: now,
     };
     let id = state.storage.insert_roa(&roa)?;
+    let roa = Roa { id, ..roa };
     state.audit(
         Some(ca_id),
         user,
         "roa.add",
         &format!("AS{asn} {} prefix(es)", roa_count(&roa)),
     );
+    crate::rtr::announce_roa(state, &roa);
     state.mark_dirty(ca_id);
     state.notify(
         "roa.added",
@@ -381,7 +391,7 @@ pub fn add_roa(
             "asn": asn, "prefixes": roa.prefixes.iter().map(|p| &p.prefix).collect::<Vec<_>>(),
         }),
     );
-    Ok(Roa { id, ..roa })
+    Ok(roa)
 }
 
 /// Delete a ROA.
@@ -396,6 +406,7 @@ pub fn delete_roa(state: &Arc<AppState>, roa_id: i64, user: &str) -> Result<Roa>
             .storage
             .add_revoked(roa.ca_id, serial, "roa deleted")?;
     }
+    crate::rtr::withdraw_roa(state, &roa);
     state.audit(
         Some(roa.ca_id),
         user,
@@ -489,12 +500,14 @@ pub fn add_aspa(
         updated_at: now,
     };
     let id = state.storage.insert_aspa(&aspa)?;
+    let aspa = Aspa { id, ..aspa };
     state.audit(
         Some(ca_id),
         user,
         "aspa.add",
         &format!("AS{} via {} provider(s)", customer_as, aspa.providers.len()),
     );
+    crate::rtr::announce_aspa(state, &aspa);
     state.mark_dirty(ca_id);
     state.notify(
         "aspa.added",
@@ -503,7 +516,7 @@ pub fn add_aspa(
             "customer_as": customer_as, "providers": aspa.providers,
         }),
     );
-    Ok(Aspa { id, ..aspa })
+    Ok(aspa)
 }
 
 /// Delete an ASPA (revokes its EE certificate).
@@ -517,6 +530,7 @@ pub fn delete_aspa(state: &Arc<AppState>, aspa_id: i64, user: &str) -> Result<As
             .storage
             .add_revoked(aspa.ca_id, serial, "aspa deleted")?;
     }
+    crate::rtr::withdraw_aspa(state, &aspa);
     state.audit(
         Some(aspa.ca_id),
         user,

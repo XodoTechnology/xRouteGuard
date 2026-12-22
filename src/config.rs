@@ -60,8 +60,34 @@ pub struct Config {
     /// Remote publication target (mirrors repo objects to object storage).
     pub publish: PublishConfig,
 
+    /// Signing backend for CA keys.
+    pub signer: SignerConfig,
+
     /// Session lifetime for UI logins (hours).
     pub session_hours: u64,
+}
+
+/// Private-key backend used for all RPKI signing.
+///
+/// `backend = "db"` (default) keeps RSA keys in the SQLite database.
+/// `backend = "command"` delegates signing to an external helper program
+/// (HSM, PKCS#11, cloud KMS CLI, ...) — see `signer-command.sh.example`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct SignerConfig {
+    /// `db` or `command`.
+    pub backend: String,
+    /// Path to the helper executable (command backend only).
+    pub command: String,
+}
+
+impl Default for SignerConfig {
+    fn default() -> Self {
+        SignerConfig {
+            backend: "db".to_string(),
+            command: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -174,6 +200,7 @@ impl Default for Config {
             notify: NotifyConfig::default(),
             backup: BackupConfig::default(),
             publish: PublishConfig::default(),
+            signer: SignerConfig::default(),
             session_hours: 168,
         }
     }

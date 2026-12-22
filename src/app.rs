@@ -29,7 +29,13 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Arc<Config>, storage: Arc<Storage>) -> Self {
-        let signer = Arc::new(AppSigner::new(storage.clone()));
+        let backend = match config.signer.backend.as_str() {
+            "command" => crate::crypto::KeyBackend::Command {
+                program: config.signer.command.clone(),
+            },
+            _ => crate::crypto::KeyBackend::Db,
+        };
+        let signer = Arc::new(AppSigner::new(storage.clone(), backend));
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()

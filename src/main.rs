@@ -179,6 +179,7 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
         .to_string();
     let app = xrouteguard::api::router()
         .merge(xrouteguard::ui::router())
+        .merge(xrouteguard::rtr::router())
         .route(
             &format!("{prefix}/{{*path}}"),
             axum::routing::get(repo_file),

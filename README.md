@@ -45,6 +45,12 @@ through a web UI, REST API and Prometheus metrics.
 - **Notifications** — webhook events for ROA changes, cert expiry warnings,
   backups and exchange activity
 - **Audit log** — every mutating API/UI action recorded per CA and globally
+- **RTR server** — RFC 8210 HTTPS+JSON VRP feed (`/api/notify`,
+  `/api/list`, `/api/delta`) for relying parties
+- **Pluggable signing** — keys in SQLite (default) or delegated to an
+  external helper for HSM/PKCS#11/KMS (`[signer] backend = "command"`)
+- **OpenAPI spec** — interactive docs at `/api/docs`, spec at
+  `/api/v1/openapi.yaml`
 - **Version stamping** — builds embed the git commit SHA and dirty flag;
   reported via `xrouteguard version`, `/api/v1/version`, `/api/v1/health`,
   the metrics `xrg_version_info` gauge and a UI footer
@@ -203,6 +209,42 @@ deleted, so the bucket stays an exact replica. Point validators at the
 bucket's HTTPS endpoint (or a CDN in front of it) as an alternative to
 the built-in repo server. `xrg_remote_publish_total` /
 `xrg_remote_publish_errors_total` metrics track sync health.
+
+## RTR (RFC 8210)
+
+xRouteGuard serves the VRP set (ROAs + ASPAs of active CAs) over the
+HTTPS+JSON RTR protocol on the main listener:
+
+- `GET /api/notify` — session id, serial, retry/expire timers
+- `GET /api/list/{session}/{serial}` — full VRP snapshot
+- `GET /api/delta/{session}/{serial}/{notifySerial}` — changes since a serial
+
+Point validators at `https://<host>/api/notify` (Routinator `--rtr`,
+OctoRPKI `rtr.server_urls`, etc.). Every ROA/ASPA change — including CA
+suspension and deletion — is logged to an RTR change table that survives
+restarts; clients whose serial predates the retained log get a 404 and
+reset via `/api/list`.
+
+## rsync:// transport
+
+Like Krill, xRouteGuard does not implement the rsync wire protocol —
+validators fetch repositories over HTTPS/RRDP, which is what the global
+RPKI uses today. If you still need `rsync://` URIs (embedded in certificates
+via `repo_rsync_base`), the repository is already a plain directory tree at
+`{data_dir}/repo/` — serve it with any rsync daemon:
+
+```sh
+# stock rsync or the pure-Rust oc-rsync
+rsync --daemon --config=examples/rsyncd.conf
+```
+
+`examples/rsyncd.conf` maps module `rpki` → `{data_dir}/repo` read-only, so
+`rsync://<host>/rpki/<handle>/ca.cer` resolves exactly like the HTTPS layout.
+
+## API docs
+
+Interactive OpenAPI docs (Scalar UI): `http://<host>/api/docs` —
+spec also at `/api/v1/openapi.yaml`.
 
 ## Development
 

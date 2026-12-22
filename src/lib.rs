@@ -22,6 +22,7 @@ pub mod metrics;
 pub mod model;
 pub mod notify;
 pub mod publish;
+pub mod rtr;
 pub mod storage;
 pub mod ui;
 pub mod version;

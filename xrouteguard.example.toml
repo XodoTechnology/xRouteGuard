@@ -83,5 +83,14 @@ local_dir = "./backups"
 # s3_access_key / s3_secret_key — or rely on XR_S3_ACCESS_KEY /
 # XR_S3_SECRET_KEY / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
 
+# Signing backend for CA keys.
+#   backend = "db"       — RSA keys generated and stored in SQLite (default)
+#   backend = "command"  — delegate to an external helper (HSM, PKCS#11,
+#                          cloud KMS CLI). See examples/signer-command.sh
+#                          for the helper protocol (keygen/sign/delete).
+# [signer]
+# backend = "command"
+# command = "/opt/xrouteguard/signer-command.sh"
+
 # UI session lifetime.
 session_hours = 168

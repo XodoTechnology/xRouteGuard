@@ -190,6 +190,13 @@ CREATE TABLE IF NOT EXISTS backups (
     status TEXT NOT NULL,
     error TEXT
 );
+
+CREATE TABLE IF NOT EXISTS rtr_changes (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    vrp TEXT NOT NULL
+);
 "#;
 
 /// Handle to the application database.
@@ -1369,6 +1376,48 @@ impl Storage {
                 })
                 .optional()?;
             Ok(row)
+        })
+    }
+
+    // ================= RTR change log =================
+
+    /// Append an RTR change entry; returns its serial (`seq`).
+    pub fn insert_rtr_change(&self, action: &str, vrp_json: &str) -> Result<i64> {
+        self.with_conn(|c| {
+            c.execute(
+                "INSERT INTO rtr_changes(ts, action, vrp) VALUES(?1,?2,?3)",
+                params![now(), action, vrp_json],
+            )?;
+            let seq = c.last_insert_rowid();
+            // Retain only the most recent entries so deltas stay servable.
+            c.execute(
+                "DELETE FROM rtr_changes WHERE seq < (SELECT MAX(seq) FROM rtr_changes) - 100000",
+                [],
+            )?;
+            Ok(seq)
+        })
+    }
+
+    /// All changes with `seq > after`, oldest first.
+    pub fn rtr_changes_since(&self, after: i64) -> Result<Vec<(i64, String, String)>> {
+        self.with_conn(|c| {
+            let mut stmt =
+                c.prepare("SELECT seq, action, vrp FROM rtr_changes WHERE seq > ?1 ORDER BY seq")?;
+            let rows = stmt
+                .query_map(params![after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Oldest and newest retained serials (None when the log is empty).
+    pub fn rtr_change_bounds(&self) -> Result<(Option<i64>, Option<i64>)> {
+        self.with_conn(|c| {
+            let min: Option<i64> =
+                c.query_row("SELECT MIN(seq) FROM rtr_changes", [], |r| r.get(0))?;
+            let max: Option<i64> =
+                c.query_row("SELECT MAX(seq) FROM rtr_changes", [], |r| r.get(0))?;
+            Ok((min, max))
         })
     }
 
