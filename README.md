@@ -155,7 +155,7 @@ GET    /api/v1/cas/{h}/exchange/csr      download CSR for manual exchange
 POST   /api/v1/cas/{h}/exchange/cert     import issued certificate
 POST   /api/v1/cas/{h}/exchange/provisioning/{list,issue,revoke}
 POST   /api/v1/cas/{h}/exchange/requests submit child_request (parent role)
-GET    /api/v1/exchange-requests         list incoming requests
+GET    /api/v1/cas/{h}/exchange/requests list incoming requests
 POST   /api/v1/exchange-requests/{id}/{issue,reject}
 GET    /api/v1/exchange-requests/{id}/{parent-response,cert}
 POST   /api/v1/provisioning/{handle}     RFC 6492 CMS endpoint (children)
