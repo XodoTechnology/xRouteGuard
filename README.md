@@ -1,8 +1,7 @@
 # xRouteGuard
 
 A self-hosted, fully open-source RPKI Certificate Authority and publication
-server — a Rust alternative to [Krill](https://github.com/NLnetLabs/krill)
-(NLnet Labs).
+server, written in Rust.
 
 xRouteGuard lets you run your own RPKI CA hierarchy: issue certificates and
 ROAs, act as a parent or child in the RPKI exchange protocol, publish
@@ -245,7 +244,7 @@ reset via `/api/list`.
 
 ## rsync:// transport
 
-Like Krill, xRouteGuard does not implement the rsync wire protocol —
+xRouteGuard does not implement the rsync wire protocol —
 validators fetch repositories over HTTPS/RRDP, which is what the global
 RPKI uses today. If you still need `rsync://` URIs (embedded in certificates
 via `repo_rsync_base`), the repository is already a plain directory tree at

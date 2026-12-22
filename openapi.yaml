@@ -757,6 +757,7 @@ paths:
               required: [name]
               properties:
                 name: { type: string }
+                role: { type: string, enum: [admin, user], default: admin }
       responses:
         '200':
           description: Token (plaintext shown once)
@@ -767,6 +768,8 @@ paths:
                 properties:
                   token: { type: string }
                   id: { type: integer }
+                  name: { type: string }
+                  role: { type: string, enum: [admin, user] }
         '403': { $ref: '#/components/responses/Forbidden' }
 
   /api/v1/tokens/{id}:

@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     token_hash TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL DEFAULT 'admin',
     created_at INTEGER NOT NULL,
     last_used INTEGER,
     revoked INTEGER NOT NULL DEFAULT 0
@@ -219,6 +220,8 @@ impl Storage {
         let _ = conn.execute_batch(
             "ALTER TABLE bgp_announcements ADD COLUMN last_withdrawn INTEGER NOT NULL DEFAULT 0",
         );
+        let _ = conn
+            .execute_batch("ALTER TABLE api_tokens ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'");
         Ok(Storage {
             conn: Mutex::new(conn),
         })
@@ -622,7 +625,8 @@ impl Storage {
                     peer, first_seen, last_seen, updates)
                  VALUES(?1,?2,?3,?4,?5,?6,?6,1)
                  ON CONFLICT(ca_id, prefix, as_path) DO UPDATE SET
-                    last_seen=excluded.last_seen, updates=updates+1",
+                    last_seen=excluded.last_seen, updates=updates+1,
+                    peer=excluded.peer, origin_asn=excluded.origin_asn",
                 params![ca_id, prefix, as_path, origin_asn, peer, t],
             )?;
             // A fresh announcement clears any stale withdrawal mark.
@@ -683,13 +687,15 @@ impl Storage {
         })
     }
 
-    /// Mark all announcements of `prefix` under `ca_id` as withdrawn at `ts`.
-    pub fn mark_withdrawn(&self, ca_id: i64, prefix: &str, ts: i64) -> Result<usize> {
+    /// Mark announcements of `prefix` seen from `peer` under `ca_id` as
+    /// withdrawn at `ts`. Withdrawals are per-peer in BGP, so only rows
+    /// last seen from that peer are touched.
+    pub fn mark_withdrawn(&self, ca_id: i64, prefix: &str, peer: &str, ts: i64) -> Result<usize> {
         self.with_conn(|c| {
             c.execute(
-                "UPDATE bgp_announcements SET last_withdrawn=?3
-                 WHERE ca_id=?1 AND prefix=?2",
-                params![ca_id, prefix, ts],
+                "UPDATE bgp_announcements SET last_withdrawn=?4
+                 WHERE ca_id=?1 AND prefix=?2 AND peer=?3",
+                params![ca_id, prefix, peer, ts],
             )
         })
     }
@@ -1195,12 +1201,12 @@ impl Storage {
 
     // ================= API tokens =================
 
-    pub fn insert_token(&self, name: &str, token_hash: &str) -> Result<i64> {
+    pub fn insert_token(&self, name: &str, token_hash: &str, role: &str) -> Result<i64> {
         self.with_conn(|c| {
             c.execute(
-                "INSERT INTO api_tokens(name, token_hash, created_at)
-                 VALUES(?1,?2,?3)",
-                params![name, token_hash, now()],
+                "INSERT INTO api_tokens(name, token_hash, role, created_at)
+                 VALUES(?1,?2,?3,?4)",
+                params![name, token_hash, role, now()],
             )?;
             Ok(c.last_insert_rowid())
         })
@@ -1209,7 +1215,7 @@ impl Storage {
     pub fn get_token_by_hash(&self, token_hash: &str) -> Result<Option<ApiTokenRow>> {
         self.with_conn(|c| {
             c.query_row(
-                "SELECT id, name, token_hash, created_at, last_used, revoked,
+                "SELECT id, name, token_hash, role, created_at, last_used, revoked,
                     substr(token_hash,1,8)
                  FROM api_tokens WHERE token_hash=?1 AND revoked=0",
                 params![token_hash],
@@ -1218,10 +1224,11 @@ impl Storage {
                         id: r.get(0)?,
                         name: r.get(1)?,
                         token_hash: r.get(2)?,
-                        created_at: r.get(3)?,
-                        last_used: r.get(4)?,
-                        revoked: r.get(5)?,
-                        prefix: r.get(6)?,
+                        role: r.get(3)?,
+                        created_at: r.get(4)?,
+                        last_used: r.get(5)?,
+                        revoked: r.get(6)?,
+                        prefix: r.get(7)?,
                     })
                 },
             )
@@ -1242,7 +1249,7 @@ impl Storage {
     pub fn list_tokens(&self) -> Result<Vec<ApiToken>> {
         self.with_conn(|c| {
             let mut stmt = c.prepare(
-                "SELECT id, name, created_at, last_used, substr(token_hash,1,8)
+                "SELECT id, name, role, created_at, last_used, substr(token_hash,1,8)
                  FROM api_tokens WHERE revoked=0 ORDER BY id",
             )?;
             let rows = stmt
@@ -1250,9 +1257,10 @@ impl Storage {
                     Ok(ApiToken {
                         id: r.get(0)?,
                         name: r.get(1)?,
-                        created_at: r.get(2)?,
-                        last_used: r.get(3)?,
-                        prefix: r.get(4)?,
+                        role: r.get(2)?,
+                        created_at: r.get(3)?,
+                        last_used: r.get(4)?,
+                        prefix: r.get(5)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1629,6 +1637,7 @@ pub struct ApiTokenRow {
     pub id: i64,
     pub name: String,
     pub token_hash: String,
+    pub role: String,
     pub created_at: i64,
     pub last_used: Option<i64>,
     pub revoked: i64,

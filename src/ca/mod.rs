@@ -142,7 +142,7 @@ pub fn bootstrap_self_signed(
 /// Re-issue an active self-signed TA certificate with new resources.
 /// The same signing key is reused; the new cert replaces `ca.cer` on the
 /// next publish. ROAs/ASPs outside the new resources stay published but
-/// fail validation until fixed — same behaviour as Krill.
+/// fail validation until fixed.
 pub fn rebootstrap_ta(
     state: &Arc<AppState>,
     ca_id: i64,

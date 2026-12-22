@@ -10,6 +10,10 @@ const ITERATIONS: u32 = 100_000;
 const SALT_LEN: usize = 16;
 const HASH_LEN: usize = 32;
 
+/// Valid-format hash used to equalize login timing for unknown usernames.
+pub const DUMMY_PASSWORD_HASH: &str =
+    "pbkdf2$100000$QyRwdBJiyG9b010g1vHRcw==$qDTcv0AHT/JQeqOSWgbPBbn4+Wqu2Nm0iO5LjY4pQn0=";
+
 /// Hash a password into `pbkdf2$<iter>$<salt_b64>$<hash_b64>`.
 pub fn hash_password(password: &str) -> String {
     let mut salt = [0u8; SALT_LEN];

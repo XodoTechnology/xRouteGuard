@@ -248,6 +248,8 @@ pub struct UserAccount {
 pub struct ApiToken {
     pub id: i64,
     pub name: String,
+    /// `admin` or `user` — same roles as user accounts.
+    pub role: String,
     pub created_at: i64,
     pub last_used: Option<i64>,
     /// First characters of the token, for display.
@@ -283,7 +285,9 @@ pub struct RevokedCert {
 
 // ---------- helpers ----------
 
-/// Parse `addr/len` into `(IpAddr, u8)`.
+/// Parse `addr/len` into `(IpAddr, u8)`. Rejects prefixes with host bits
+/// set — RPKI resources and ROA prefixes must be canonical network
+/// addresses (e.g. `10.0.0.1/8` is invalid, `10.0.0.0/8` is not).
 pub fn parse_prefix(s: &str) -> Result<(IpAddr, u8), String> {
     let (addr, len) = s
         .split_once('/')
@@ -298,7 +302,108 @@ pub fn parse_prefix(s: &str) -> Result<(IpAddr, u8), String> {
     if len > max {
         return Err(format!("prefix length {len} too large for {addr}"));
     }
+    if len == 0 {
+        if !addr.is_unspecified() {
+            return Err(format!("prefix {s:?} has host bits set"));
+        }
+    } else {
+        let host_bits = max - len;
+        let host_set = match addr {
+            IpAddr::V4(v) => (u32::from(v) & ((1u32 << host_bits) - 1)) != 0,
+            IpAddr::V6(v) => (u128::from(v) & ((1u128 << host_bits) - 1)) != 0,
+        };
+        if host_set {
+            return Err(format!("prefix {s:?} has host bits set"));
+        }
+    }
     Ok((addr, len))
+}
+
+/// Parse an IP resource range `"a.b.c.d-e.f.g.h"` into `(min, max)` as
+/// u128 values in the family's own width (IPv4 values occupy the low
+/// 32 bits). Returns `None` on malformed input or family mismatch.
+pub fn parse_ip_range_u128(s: &str, is_v6: bool) -> Option<(u128, u128)> {
+    let (a, b) = s.split_once('-')?;
+    let lo: IpAddr = a.trim().parse().ok()?;
+    let hi: IpAddr = b.trim().parse().ok()?;
+    let to_u128 = |ip: IpAddr| -> Option<u128> {
+        match (ip, is_v6) {
+            (IpAddr::V4(v), false) => Some(u32::from(v) as u128),
+            (IpAddr::V6(v), true) => Some(u128::from(v)),
+            _ => None,
+        }
+    };
+    let (lo, hi) = (to_u128(lo)?, to_u128(hi)?);
+    (lo <= hi).then_some((lo, hi))
+}
+
+/// Whether `s` is a syntactically valid IP resource of the given family:
+/// either a canonical `addr/len` prefix or an `addr-addr` range.
+pub fn valid_ip_resource(s: &str, is_v6: bool) -> bool {
+    if let Ok((addr, _)) = parse_prefix(s) {
+        return addr.is_ipv6() == is_v6;
+    }
+    parse_ip_range_u128(s, is_v6).is_some()
+}
+
+/// Expand any IP resource string (canonical prefix or address range)
+/// into the minimal covering set of canonical `addr/len` CIDR strings.
+/// Used to build server-side subscription filters, which only accept
+/// CIDR notation.
+pub fn expand_ip_resource(s: &str, is_v6: bool) -> Vec<String> {
+    let s = s.trim();
+    if let Ok((addr, len)) = parse_prefix(s) {
+        return vec![format!("{addr}/{len}")];
+    }
+    let Some((min, max)) = parse_ip_range_u128(s, is_v6) else {
+        return Vec::new();
+    };
+    let bits: u32 = if is_v6 { 128 } else { 32 };
+    range_to_cidrs(min, max, bits)
+        .into_iter()
+        .map(|(net, len)| {
+            if is_v6 {
+                format!("{}/{}", std::net::Ipv6Addr::from(net), len)
+            } else {
+                format!("{}/{}", std::net::Ipv4Addr::from(net as u32), len)
+            }
+        })
+        .collect()
+}
+
+/// Minimal CIDR cover of `[min, max]` in `bits`-wide address space.
+/// Returns `(network_value, prefix_len)` pairs; values are left in the
+/// low `bits` of the u128 (i.e. not shifted).
+fn range_to_cidrs(mut cur: u128, max: u128, bits: u32) -> Vec<(u128, u8)> {
+    // Only reachable for IPv6 ::/0 — everything else fits in u128 math.
+    if cur == 0 && max == u128::MAX {
+        return vec![(0, 0)];
+    }
+    let mut out = Vec::new();
+    while cur <= max {
+        // Largest aligned block starting at `cur`: bounded by cur's
+        // trailing zeros (alignment) and the remaining range size.
+        let lowbit = if cur == 0 {
+            bits.min(127)
+        } else {
+            cur.trailing_zeros().min(bits).min(127)
+        };
+        let remaining = max - cur + 1;
+        let mut host_bits = lowbit;
+        while host_bits > 0 && (1u128 << host_bits) > remaining {
+            host_bits -= 1;
+        }
+        let len = bits - host_bits;
+        out.push((cur, len as u8));
+        // `cur + block` can reach 2^128 for top-of-space v6 ranges —
+        // that block is necessarily the last one, so stop instead of
+        // overflowing (debug panic / release wrap → infinite loop).
+        match cur.checked_add(1u128 << host_bits) {
+            Some(next) => cur = next,
+            None => break,
+        }
+    }
+    out
 }
 
 /// Parse an AS number or AS range `"64500"` / `"64500-64510"`.
@@ -316,23 +421,23 @@ pub fn parse_as_range(s: &str) -> Result<(u32, u32), String> {
     }
 }
 
-/// Validate a [`Resources`] set syntactically.
+/// Validate a [`Resources`] set syntactically. IP entries may be
+/// canonical prefixes or address ranges (both are encodable in
+/// certificates); AS entries may be single ASNs or ranges.
 pub fn validate_resources(r: &Resources) -> Result<(), String> {
     for s in &r.asn {
         parse_as_range(s)?;
     }
-    for s in r.ipv4.iter().chain(r.ipv6.iter()) {
-        parse_prefix(s)?;
+    for s in &r.ipv4 {
+        if !valid_ip_resource(s, false) {
+            return Err(format!("invalid IPv4 resource {s:?}"));
+        }
     }
-    Ok(())
-}
-
-/// Whether `child` resources are fully covered by `parent` resources.
-/// Used when issuing child certificates locally.
-pub fn resources_covered(child: &Resources, parent: &Resources) -> Result<(), String> {
-    // This is a syntactic approximation; the cryptographic check happens
-    // against the actual certificate blocks at issuance time.
-    let _ = (child, parent);
+    for s in &r.ipv6 {
+        if !valid_ip_resource(s, true) {
+            return Err(format!("invalid IPv6 resource {s:?}"));
+        }
+    }
     Ok(())
 }
 

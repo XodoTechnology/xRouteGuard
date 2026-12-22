@@ -31,7 +31,6 @@ repo_rsync_base = "rsync://rpki.example.com/rpki"
 
 # Repository maintenance intervals.
 manifest_refresh_secs = 86400   # regenerate manifests at least daily
-crl_refresh_secs = 604800       # regenerate CRLs weekly
 
 # Certificate lifetimes.
 ta_cert_days = 3650             # self-signed trust anchor validity
@@ -98,3 +97,7 @@ local_dir = "./backups"
 
 # UI session lifetime.
 session_hours = 168
+
+# Mark session cookies Secure. Automatic when tls_cert is set; enable
+# manually when TLS is terminated at a reverse proxy.
+secure_cookies = false

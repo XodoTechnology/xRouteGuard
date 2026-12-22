@@ -31,7 +31,7 @@ pub struct AuthUser {
 
 impl AuthUser {
     pub fn is_admin(&self) -> bool {
-        self.role == "admin" || self.via_token
+        self.role == "admin"
     }
 }
 
@@ -140,7 +140,7 @@ impl FromRequestParts<Arc<AppState>> for AuthUser {
                         let _ = state.storage.touch_token(row.id);
                         return Ok(AuthUser {
                             name: format!("token:{}", row.name),
-                            role: "admin".into(),
+                            role: row.role,
                             via_token: true,
                         });
                     }
@@ -343,13 +343,19 @@ async fn login(
             format!("too many failed attempts, retry in {secs}s"),
         ));
     }
-    let user = state
-        .storage
-        .get_user_by_name(&body.username)?
-        .ok_or_else(|| {
+    let user = match state.storage.get_user_by_name(&body.username)? {
+        Some(u) => u,
+        None => {
+            // Burn a PBKDF2 verify so unknown usernames don't return
+            // measurably faster than wrong passwords (enumeration).
+            let _ = auth::verify_password(&body.password, auth::DUMMY_PASSWORD_HASH);
             state.login_failed(&body.username);
-            ApiError::new(StatusCode::UNAUTHORIZED, "invalid credentials")
-        })?;
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "invalid credentials",
+            ));
+        }
+    };
     if !auth::verify_password(&body.password, &user.password_hash) {
         state.login_failed(&body.username);
         return Err(ApiError::new(
@@ -364,9 +370,15 @@ async fn login(
     state.storage.create_session(&hash, user.id, expires)?;
     state.audit(Some(0), &user.username, "auth.login", "session created");
 
+    let secure = if state.secure_cookies() {
+        "; Secure"
+    } else {
+        ""
+    };
     let cookie = format!(
-        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
-        state.config.session_hours * 3600
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        state.config.session_hours * 3600,
+        secure
     );
     Ok((
         StatusCode::OK,
@@ -982,7 +994,8 @@ async fn bgp_announcements(
     Query(q): Query<LimitQuery>,
 ) -> ApiResult<Json<Value>> {
     let ca = state.ca_by_handle(&handle)?;
-    let anns = crate::bgp::announcements(&state, ca.id, q.limit.unwrap_or(500))?;
+    let limit = q.limit.unwrap_or(500).clamp(1, 10_000);
+    let anns = crate::bgp::announcements(&state, ca.id, limit)?;
     let rov = crate::bgp::rov_map(&state, &anns)?;
     let v: Vec<Value> = anns
         .iter()
@@ -1069,12 +1082,16 @@ async fn list_audit(
             let ca = state.ca_by_handle(h)?;
             (
                 Some(ca.id),
-                crate::audit::for_ca(&state.storage, ca.id, q.limit.unwrap_or(200))?,
+                crate::audit::for_ca(
+                    &state.storage,
+                    ca.id,
+                    q.limit.unwrap_or(200).clamp(1, 10_000),
+                )?,
             )
         }
         None => (
             None,
-            crate::audit::recent(&state.storage, q.limit.unwrap_or(200))?,
+            crate::audit::recent(&state.storage, q.limit.unwrap_or(200).clamp(1, 10_000))?,
         ),
     };
     let _ = ca_id;
@@ -1093,6 +1110,14 @@ async fn ca_audit(
     Ok(Json(
         json!({"entries": entries.iter().map(audit_json).collect::<Vec<_>>()}),
     ))
+}
+
+/// Username charset: keeps audit logs and session names clean.
+pub(crate) fn valid_username(u: &str) -> bool {
+    !u.is_empty()
+        && u.len() <= 64
+        && u.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@' | '-'))
 }
 
 // ---- users ----
@@ -1134,8 +1159,20 @@ async fn create_user(
             "username required, password >= 8 chars",
         ));
     }
+    if !valid_username(&body.username) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "username must be 1-64 chars of [a-zA-Z0-9_.@-]",
+        ));
+    }
     let hash = auth::hash_password(&body.password);
     let role = body.role.unwrap_or_else(|| "user".into());
+    if !matches!(role.as_str(), "admin" | "user") {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "role must be admin or user",
+        ));
+    }
     let id = state.storage.insert_user(&body.username, &hash, &role)?;
     state.audit(None, &user.name, "user.create", &body.username);
     ok(json!({"id": id, "username": body.username, "role": role}))
@@ -1148,6 +1185,29 @@ async fn delete_user(
 ) -> ApiResult<Json<Value>> {
     if !user.is_admin() {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "admin required"));
+    }
+    // Refuse to delete yourself or the last remaining admin.
+    if let Ok(Some(me)) = state.storage.get_user_by_name(&user.name) {
+        if me.id == id {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "cannot delete your own account",
+            ));
+        }
+    }
+    let admins = state
+        .storage
+        .list_users()?
+        .iter()
+        .filter(|u| u.role == "admin")
+        .count();
+    if let Some(target) = state.storage.list_users()?.into_iter().find(|u| u.id == id) {
+        if target.role == "admin" && admins <= 1 {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "cannot delete the last admin user",
+            ));
+        }
     }
     state.storage.delete_user(id)?;
     state.audit(None, &user.name, "user.delete", &id.to_string());
@@ -1165,7 +1225,8 @@ async fn list_tokens(State(state): State<Arc<AppState>>, user: AuthUser) -> ApiR
         .iter()
         .map(|t| {
             json!({
-                "id": t.id, "name": t.name, "created_at": t.created_at,
+                "id": t.id, "name": t.name, "role": t.role,
+                "created_at": t.created_at,
                 "last_used": t.last_used, "prefix": t.prefix,
             })
         })
@@ -1176,6 +1237,8 @@ async fn list_tokens(State(state): State<Arc<AppState>>, user: AuthUser) -> ApiR
 #[derive(Deserialize)]
 struct CreateTokenBody {
     name: String,
+    /// `admin` or `user`; defaults to `admin` for backwards compatibility.
+    role: Option<String>,
 }
 
 async fn create_token(
@@ -1186,12 +1249,19 @@ async fn create_token(
     if !user.is_admin() {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "admin required"));
     }
+    let role = body.role.unwrap_or_else(|| "admin".into());
+    if !matches!(role.as_str(), "admin" | "user") {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "role must be admin or user",
+        ));
+    }
     let token = auth::new_token("xrg");
     let hash = auth::token_hash(&token);
-    let id = state.storage.insert_token(&body.name, &hash)?;
+    let id = state.storage.insert_token(&body.name, &hash, &role)?;
     state.audit(None, &user.name, "token.create", &body.name);
     // Token shown once.
-    ok(json!({"id": id, "name": body.name, "token": token}))
+    ok(json!({"id": id, "name": body.name, "role": role, "token": token}))
 }
 
 async fn revoke_token(

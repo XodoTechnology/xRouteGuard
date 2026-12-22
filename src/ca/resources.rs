@@ -226,14 +226,18 @@ pub fn prefix_from_ip(addr: IpAddr, len: u8) -> Result<Prefix> {
 }
 
 /// Whether two resource sets intersect (used for sibling overlap checks).
+/// Handles both canonical prefixes and `addr-addr` range syntax — range
+/// entries must not be silently skipped or overlapping allocations go
+/// undetected.
 pub fn resources_intersect(a: &Resources, b: &Resources) -> bool {
-    // Conservative syntactic check on prefixes.
-    for (la, lb) in [(&a.ipv4, &b.ipv4), (&a.ipv6, &b.ipv6)] {
+    for (la, lb, is_v6) in [(&a.ipv4, &b.ipv4, false), (&a.ipv6, &b.ipv6, true)] {
         for sa in la {
             for sb in lb {
-                if let (Ok(pa), Ok(pb)) = (parse_prefix(sa), parse_prefix(sb)) {
-                    if prefixes_intersect(pa, pb) {
-                        return true;
+                for ra in ip_resource_ranges(sa, is_v6) {
+                    for rb in ip_resource_ranges(sb, is_v6) {
+                        if ra.0 <= rb.1 && rb.0 <= ra.1 {
+                            return true;
+                        }
                     }
                 }
             }
@@ -258,13 +262,18 @@ pub fn resources_intersect(a: &Resources, b: &Resources) -> bool {
     false
 }
 
-fn prefixes_intersect(a: (IpAddr, u8), b: (IpAddr, u8)) -> bool {
-    if a.0.is_ipv4() != b.0.is_ipv4() {
-        return false;
+/// All `(min, max)` u128 ranges covered by one IP resource string,
+/// in the family's own width (IPv4 in the low 32 bits).
+fn ip_resource_ranges(s: &str, is_v6: bool) -> Vec<(u128, u128)> {
+    if let Ok((addr, len)) = crate::model::parse_prefix(s) {
+        if addr.is_ipv6() == is_v6 {
+            return vec![prefix_range((addr, len))];
+        }
+        return Vec::new();
     }
-    let (a_min, a_max) = prefix_range(a);
-    let (b_min, b_max) = prefix_range(b);
-    a_min <= b_max && b_min <= a_max
+    crate::model::parse_ip_range_u128(s, is_v6)
+        .map(|r| vec![r])
+        .unwrap_or_default()
 }
 
 fn prefix_range((addr, len): (IpAddr, u8)) -> (u128, u128) {
@@ -273,6 +282,10 @@ fn prefix_range((addr, len): (IpAddr, u8)) -> (u128, u128) {
         IpAddr::V6(v6) => u128::from(v6),
     };
     let host_bits = if addr.is_ipv4() { 32 - len } else { 128 - len };
+    // /0 (or any prefix spanning the whole space) covers everything.
+    if host_bits >= 128 {
+        return (0, u128::MAX);
+    }
     let size = 1u128 << host_bits;
     let mask = !(size - 1);
     let min = bits & mask;

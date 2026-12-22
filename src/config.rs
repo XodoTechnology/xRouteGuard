@@ -39,9 +39,6 @@ pub struct Config {
     /// How often the repository is refreshed even without changes (seconds).
     pub manifest_refresh_secs: u64,
 
-    /// How often the CA CRL is regenerated (seconds).
-    pub crl_refresh_secs: u64,
-
     /// Validity (days) of self-signed TA certificates.
     pub ta_cert_days: u32,
 
@@ -65,6 +62,10 @@ pub struct Config {
 
     /// Session lifetime for UI logins (hours).
     pub session_hours: u64,
+
+    /// Set the `Secure` attribute on session cookies. Auto-enabled when
+    /// `tls_cert` is configured; set explicitly for TLS-terminated proxies.
+    pub secure_cookies: bool,
 }
 
 /// Private-key backend used for all RPKI signing.
@@ -193,7 +194,6 @@ impl Default for Config {
             tls_cert: None,
             tls_key: None,
             manifest_refresh_secs: 86_400,
-            crl_refresh_secs: 604_800,
             ta_cert_days: 3650,
             ee_cert_hours: 168,
             bgp: BgpConfig::default(),
@@ -202,6 +202,7 @@ impl Default for Config {
             publish: PublishConfig::default(),
             signer: SignerConfig::default(),
             session_hours: 168,
+            secure_cookies: false,
         }
     }
 }

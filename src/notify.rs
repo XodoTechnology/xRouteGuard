@@ -21,7 +21,9 @@ pub async fn deliver(state: &Arc<AppState>, id: i64, kind: &str, payload: &str) 
         "ts": crate::model::now(),
     });
 
-    let mut req = state.http.post(&url).json(&body);
+    // http_strict refuses redirects: a webhook URL that 3xxs to an
+    // internal address must not bypass the operator's intent.
+    let mut req = state.http_strict.post(&url).json(&body);
     if let Some(tok) = &state.config.notify.webhook_token {
         req = req.bearer_auth(tok);
     }
@@ -59,11 +61,14 @@ pub async fn run(state: Arc<AppState>) {
             deliver(&state, n.id, &n.kind, &n.payload_json).await;
         }
 
-        // Hourly cert expiry sweep.
+        // Hourly cert expiry sweep + expired-session cleanup.
         let now = crate::model::now();
         if now - last_expiry_sweep >= 3600 {
             last_expiry_sweep = now;
             expiry_sweep(&state);
+            if let Err(e) = state.storage.delete_expired_sessions() {
+                tracing::warn!("session cleanup failed: {e}");
+            }
         }
     }
 }

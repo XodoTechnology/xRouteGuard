@@ -297,6 +297,17 @@ fn build_csr(state: &Arc<AppState>, ca: &Ca) -> Result<Vec<u8>> {
 pub fn import_cert(state: &Arc<AppState>, ca_id: i64, cert_der: Vec<u8>, user: &str) -> Result<Ca> {
     let mut ca = state.ca_by_id(ca_id)?;
     let cert = cert::parse_cert(&cert_der)?;
+    // The imported object must be a CA certificate, currently valid.
+    if !cert.is_ca() {
+        return Err(Error::BadRequest(
+            "certificate is not a CA certificate".into(),
+        ));
+    }
+    let now_ts = crate::model::now();
+    let not_after: chrono::DateTime<chrono::Utc> = cert.validity().not_after().into();
+    if not_after.timestamp() < now_ts {
+        return Err(Error::BadRequest("certificate is already expired".into()));
+    }
     // Sanity: the cert's public key must match our CA key.
     let our_pub = state.signer.public_key(
         ca.key_id
@@ -582,8 +593,10 @@ fn recipient_handle(state: &Arc<AppState>, ca_id: i64, _ca: &Ca) -> Result<Recip
 }
 
 async fn post_cms(state: &Arc<AppState>, url: &str, body: &[u8]) -> Result<Vec<u8>> {
+    // http_strict refuses redirects — a provisioning endpoint that 3xxs
+    // elsewhere must not silently retarget signed CMS payloads.
     let resp = state
-        .http
+        .http_strict
         .post(url)
         .header("Content-Type", "application/cms")
         .body(body.to_vec())
@@ -597,7 +610,22 @@ async fn post_cms(state: &Arc<AppState>, url: &str, body: &[u8]) -> Result<Vec<u
             &text[..text.len().min(500)]
         )));
     }
-    Ok(resp.bytes().await?.to_vec())
+    // Bound the response: CMS payloads are certs/requests, never MBs.
+    const MAX_CMS_RESPONSE: usize = 4 * 1024 * 1024;
+    if let Some(len) = resp.content_length() {
+        if len as usize > MAX_CMS_RESPONSE {
+            return Err(Error::BadRequest("provisioning response too large".into()));
+        }
+    }
+    let mut resp = resp;
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        out.extend_from_slice(&chunk);
+        if out.len() > MAX_CMS_RESPONSE {
+            return Err(Error::BadRequest("provisioning response too large".into()));
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn apply_requested_to_limit(

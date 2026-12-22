@@ -258,12 +258,14 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Baseline security headers on every response.
+/// Baseline security headers on every response. `/api/docs` gets a
+/// relaxed CSP because Scalar loads its UI bundle from jsdelivr.
 async fn security_headers(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::http::HeaderValue;
+    let is_docs = req.uri().path() == "/api/docs";
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
     h.insert(
@@ -272,12 +274,15 @@ async fn security_headers(
     );
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
-    h.insert(
-        "content-security-policy",
-        HeaderValue::from_static(
-            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
-        ),
-    );
+    let csp = if is_docs {
+        "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; \
+         style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; \
+         img-src 'self' data:; font-src 'self' data: https://cdn.jsdelivr.net; \
+         connect-src 'self'"
+    } else {
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    };
+    h.insert("content-security-policy", HeaderValue::from_static(csp));
     resp
 }
 
@@ -314,8 +319,13 @@ async fn repo_file(
     use axum::response::IntoResponse;
 
     let clean = path.trim_start_matches('/');
-    // Path traversal guard.
-    if clean.is_empty() || clean.split('/').any(|s| s == ".." || s.is_empty()) {
+    // Path traversal guard (reject `..`, empty segments, and backslashes
+    // so the check holds even if the data dir ever lands on Windows).
+    if clean.is_empty()
+        || clean
+            .split('/')
+            .any(|s| s == ".." || s.is_empty() || s.contains('\\'))
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     let fs_path = state.config.repo_dir().join(clean);

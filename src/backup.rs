@@ -173,6 +173,13 @@ async fn create_archive(state: &Arc<AppState>) -> Result<(Vec<u8>, String)> {
 
 // ================= encryption =================
 
+const PBKDF2_ITERATIONS: u32 = 100_000;
+/// Magic prefix distinguishing the PBKDF2 format from legacy archives
+/// (which were `nonce || ciphertext` keyed by a single SHA-256 of the
+/// passphrase — kept readable in `decrypt` for restore compatibility).
+const XENC_MAGIC: &[u8; 5] = b"XRBG1";
+const SALT_LEN: usize = 16;
+
 fn key_from_passphrase(pass: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut k = [0u8; 32];
@@ -180,13 +187,34 @@ fn key_from_passphrase(pass: &str) -> [u8; 32] {
     k
 }
 
-/// AES-256-GCM encrypt: output = nonce(12) || ciphertext||tag.
-pub fn encrypt(plain: &[u8], passphrase: &str) -> Result<Vec<u8>> {
-    let key_bytes = key_from_passphrase(passphrase);
-    let key = LessSafeKey::new(
-        UnboundKey::new(&aead::AES_256_GCM, &key_bytes)
-            .map_err(|e| Error::crypto(format!("aead key: {e}")))?,
+fn pbkdf2_key(pass: &str, salt: &[u8]) -> [u8; 32] {
+    use aws_lc_rs::pbkdf2;
+    let mut k = [0u8; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        std::num::NonZeroU32::new(PBKDF2_ITERATIONS).unwrap(),
+        salt,
+        pass.as_bytes(),
+        &mut k,
     );
+    k
+}
+
+fn aead_key(key_bytes: &[u8; 32]) -> Result<LessSafeKey> {
+    Ok(LessSafeKey::new(
+        UnboundKey::new(&aead::AES_256_GCM, key_bytes)
+            .map_err(|e| Error::crypto(format!("aead key: {e}")))?,
+    ))
+}
+
+/// AES-256-GCM encrypt: output = `XRBG1` || salt(16) || nonce(12) || ct||tag.
+pub fn encrypt(plain: &[u8], passphrase: &str) -> Result<Vec<u8>> {
+    let mut salt = [0u8; SALT_LEN];
+    rand::SystemRandom::new()
+        .fill(&mut salt)
+        .map_err(|e| Error::crypto(format!("rng: {e}")))?;
+    let key = aead_key(&pbkdf2_key(passphrase, &salt))?;
+
     let mut nonce_bytes = [0u8; NONCE_LEN];
     rand::SystemRandom::new()
         .fill(&mut nonce_bytes)
@@ -197,14 +225,36 @@ pub fn encrypt(plain: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     key.seal_in_place_append_tag(nonce, Aad::empty(), &mut in_out)
         .map_err(|e| Error::crypto(format!("encrypt failed: {e}")))?;
 
-    let mut out = Vec::with_capacity(NONCE_LEN + in_out.len());
+    let mut out = Vec::with_capacity(XENC_MAGIC.len() + SALT_LEN + NONCE_LEN + in_out.len());
+    out.extend_from_slice(XENC_MAGIC);
+    out.extend_from_slice(&salt);
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&in_out);
     Ok(out)
 }
 
-/// Decrypt data produced by [`encrypt`].
+/// Decrypt data produced by [`encrypt`] (PBKDF2 format) or by the legacy
+/// `nonce || ct` format keyed by plain SHA-256(passphrase).
 pub fn decrypt(data: &[u8], passphrase: &str) -> Result<Vec<u8>> {
+    if data.starts_with(XENC_MAGIC) {
+        let hdr = XENC_MAGIC.len() + SALT_LEN + NONCE_LEN;
+        if data.len() < hdr + 16 {
+            return Err(Error::crypto("ciphertext too short"));
+        }
+        let salt = &data[XENC_MAGIC.len()..XENC_MAGIC.len() + SALT_LEN];
+        let nonce_bytes = &data[XENC_MAGIC.len() + SALT_LEN..hdr];
+        let ct = &data[hdr..];
+        let key = aead_key(&pbkdf2_key(passphrase, salt))?;
+        let mut nonce_arr = [0u8; NONCE_LEN];
+        nonce_arr.copy_from_slice(nonce_bytes);
+        let nonce = Nonce::assume_unique_for_key(nonce_arr);
+        let mut in_out = ct.to_vec();
+        let plain = key
+            .open_in_place(nonce, Aad::empty(), &mut in_out)
+            .map_err(|_| Error::crypto("decryption failed (wrong passphrase?)"))?;
+        return Ok(plain.to_vec());
+    }
+    // Legacy format: nonce(12) || ciphertext, key = SHA-256(passphrase).
     if data.len() < NONCE_LEN + 16 {
         return Err(Error::crypto("ciphertext too short"));
     }
@@ -212,12 +262,7 @@ pub fn decrypt(data: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     let mut nonce_arr = [0u8; NONCE_LEN];
     nonce_arr.copy_from_slice(nonce_bytes);
     let nonce = Nonce::assume_unique_for_key(nonce_arr);
-
-    let key_bytes = key_from_passphrase(passphrase);
-    let key = LessSafeKey::new(
-        UnboundKey::new(&aead::AES_256_GCM, &key_bytes)
-            .map_err(|e| Error::crypto(format!("aead key: {e}")))?,
-    );
+    let key = aead_key(&key_from_passphrase(passphrase))?;
     let mut in_out = ct.to_vec();
     let plain = key
         .open_in_place(nonce, Aad::empty(), &mut in_out)
@@ -425,7 +470,12 @@ async fn prune(state: &Arc<AppState>, dest: &str) -> Result<()> {
                 .map(|rd| {
                     rd.flatten()
                         .map(|e| e.path())
-                        .filter(|p| p.extension().map(|e| e != "tmp").unwrap_or(true))
+                        .filter(|p| {
+                            p.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.starts_with("xrouteguard-") && n != "xrouteguard.db.tmp")
+                                .unwrap_or(false)
+                        })
                         .filter(|p| p.is_file())
                         .collect()
                 })

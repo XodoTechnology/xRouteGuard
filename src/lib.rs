@@ -1,7 +1,7 @@
 //! xRouteGuard — self-hosted, open-source RPKI Certificate Authority and
 //! publication server.
 //!
-//! A Krill-compatible daemon providing:
+//! A complete RPKI CA daemon providing:
 //! * delegated RPKI CA operations (self-signed TA or parent exchange via
 //!   RFC 8183 out-of-band exchange and RFC 6492 provisioning),
 //! * ROA management with BGP-announcement-aware suggestions,

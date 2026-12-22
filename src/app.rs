@@ -23,6 +23,10 @@ pub struct AppState {
     login_attempts: Mutex<HashMap<String, (u32, i64)>>,
     /// HTTP client for outbound calls (provisioning, webhooks).
     pub http: reqwest::Client,
+    /// Same as `http` but refuses redirects — for calls to
+    /// admin-supplied URLs (webhooks, parent endpoints) where a 3xx to
+    /// an internal address would bypass SSRF checks.
+    pub http_strict: reqwest::Client,
     /// Process start time (unix secs) for uptime metrics.
     pub started_at: i64,
 }
@@ -40,6 +44,11 @@ impl AppState {
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let http_strict = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| http.clone());
         AppState {
             config,
             storage,
@@ -48,8 +57,15 @@ impl AppState {
             dirty: Mutex::new(HashSet::new()),
             login_attempts: Mutex::new(HashMap::new()),
             http,
+            http_strict,
             started_at: crate::model::now(),
         }
+    }
+
+    /// Whether session cookies should carry the `Secure` attribute:
+    /// explicit config or built-in TLS being configured.
+    pub fn secure_cookies(&self) -> bool {
+        self.config.secure_cookies || self.config.tls_cert.is_some()
     }
 
     /// Mark a CA as needing republication (also persisted for restart resume).
@@ -111,9 +127,18 @@ impl AppState {
     }
 
     /// Record a failed login; locks the username for 5 minutes after
-    /// 5 consecutive failures.
+    /// 5 consecutive failures. The map is bounded: beyond 10k tracked
+    /// usernames, expired entries are reaped and new ones skipped so a
+    /// spray of random usernames can't grow memory unboundedly.
     pub fn login_failed(&self, username: &str) {
         let mut m = self.login_attempts.lock().unwrap();
+        if !m.contains_key(username) && m.len() >= 10_000 {
+            let now = crate::model::now();
+            m.retain(|_, (_, until)| *until > now);
+            if m.len() >= 10_000 {
+                return;
+            }
+        }
         let e = m.entry(username.to_string()).or_default();
         e.0 += 1;
         if e.0 >= 5 {

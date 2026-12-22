@@ -57,8 +57,9 @@ pub fn update_rrdp(
     if need_snapshot {
         write_snapshot(state, ca, uris, session_id, serial, objects)?;
         ca.rrdp_snapshot_serial = serial as i64;
-        // Snapshot covers everything; all prior deltas are obsolete.
-        cleanup_deltas(&delta_dir, 0)?;
+        // Snapshot covers everything; every prior delta is obsolete.
+        // (Passing 0 here previously kept ALL stale deltas on disk.)
+        cleanup_deltas(&delta_dir, serial)?;
     } else {
         let elements = compute_delta(objects, prev_map)?;
         write_delta(&delta_dir, session_id, serial, elements)?;

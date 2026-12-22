@@ -29,22 +29,30 @@ pub async fn run(state: Arc<AppState>) {
     // Hijack/invalid-ROV alerter runs alongside the stream.
     let st = state.clone();
     tokio::spawn(async move { alert_sweep(st).await });
-    let mut backoff = Duration::from_secs(1);
+    let base = Duration::from_secs(state.config.bgp.reconnect_secs.max(1));
+    let max = base.max(Duration::from_secs(300));
+    let mut backoff = base;
     loop {
         match stream(&state).await {
             // Clean close (e.g. subscription change) → quick reconnect.
             Ok(()) => {
                 tracing::info!("BGP stream closed; reconnecting");
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(base).await;
                 continue;
             }
             Err(e) => {
                 tracing::warn!("BGP stream error: {e}; reconnecting");
                 tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(Duration::from_secs(300));
+                backoff = (backoff * 2).min(max);
             }
         }
     }
+}
+
+/// Expand one resource string (CIDR or range) into CIDR strings for
+/// RIS subscription filters. Family is detected by ':' presence.
+fn expand_resource(s: &str) -> Vec<String> {
+    crate::model::expand_ip_resource(s, s.contains(':'))
 }
 
 /// Build the RIS Live `ris_subscribe` messages for the current config.
@@ -60,7 +68,15 @@ fn subscriptions(state: &Arc<AppState>, matcher: &ResourceMatcher) -> Vec<serde_
     let mut prefixes: Vec<String> = Vec::new();
     match mode {
         "ca" => prefixes = matcher.resource_prefixes(),
-        "prefix" => prefixes = state.config.bgp.watch_prefixes.clone(),
+        "prefix" => {
+            prefixes = state
+                .config
+                .bgp
+                .watch_prefixes
+                .iter()
+                .flat_map(|p| expand_resource(p))
+                .collect()
+        }
         _ => {}
     }
     prefixes.sort();
@@ -256,11 +272,13 @@ fn process_update(state: &Arc<AppState>, matcher: &ResourceMatcher, data: &serde
             };
             for p in prefixes {
                 let Some(prefix) = p.as_str() else { continue };
-                // Withdrawals carry no AS path — attribute by prefix only.
+                // Withdrawals carry no AS path — attribute by prefix and
+                // peer so one peer's withdrawal doesn't mask another's
+                // still-active announcement of the same prefix.
                 if let Some(ca_id) = matcher.find_ca_by_prefix(prefix) {
                     let _ = state
                         .storage
-                        .mark_withdrawn(ca_id, prefix, crate::model::now());
+                        .mark_withdrawn(ca_id, prefix, &peer, crate::model::now());
                 }
             }
         }
@@ -282,6 +300,11 @@ fn prefix_contains(outer: (std::net::IpAddr, u8), inner: (std::net::IpAddr, u8))
     // the first `outer.1` bits.
     if inner.1 < outer.1 {
         return false;
+    }
+    // A /0 outer prefix contains the whole family (family match is
+    // checked by the caller).
+    if outer.1 == 0 {
+        return true;
     }
     match (outer.0, inner.0) {
         (std::net::IpAddr::V4(o), std::net::IpAddr::V4(i)) => {
@@ -348,11 +371,18 @@ impl ResourceMatcher {
     }
 
     /// All IP resource prefixes across active CAs, as CIDR strings —
-    /// used for server-side RIS Live subscription filters.
+    /// used for server-side RIS Live subscription filters. Range-form
+    /// resources are expanded to their minimal CIDR cover since RIS
+    /// only accepts CIDR notation.
     fn resource_prefixes(&self) -> Vec<String> {
         self.cas
             .iter()
-            .flat_map(|c| c.prefixes.iter().cloned())
+            .flat_map(|c| {
+                c.prefixes
+                    .iter()
+                    .flat_map(|p| expand_resource(p))
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 

@@ -619,6 +619,9 @@ async fn login_submit(State(state): State<Arc<AppState>>, Form(form): Form<Login
         .ok()
         .flatten()
     else {
+        // Burn a PBKDF2 verify so unknown usernames don't return
+        // measurably faster than wrong passwords (enumeration).
+        let _ = auth::verify_password(&form.password, auth::DUMMY_PASSWORD_HASH);
         state.login_failed(&form.username);
         return fail("invalid credentials");
     };
@@ -637,10 +640,16 @@ async fn login_submit(State(state): State<Arc<AppState>>, Form(form): Form<Login
     {
         return fail("session creation failed");
     }
+    let secure = if state.secure_cookies() {
+        "; Secure"
+    } else {
+        ""
+    };
     let cookie = format!(
-        "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
+        "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
         crate::api::SESSION_COOKIE,
         state.config.session_hours * 3600,
+        secure,
     );
     (
         [(axum::http::header::SET_COOKIE, cookie)],
@@ -670,8 +679,13 @@ async fn logout(
         [(
             axum::http::header::SET_COOKIE,
             format!(
-                "{}=; Path=/; HttpOnly; Max-Age=0",
-                crate::api::SESSION_COOKIE
+                "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}",
+                crate::api::SESSION_COOKIE,
+                if state.secure_cookies() {
+                    "; Secure"
+                } else {
+                    ""
+                },
             ),
         )],
         Redirect::to("/ui/login"),
@@ -1810,8 +1824,14 @@ async fn create_user_form(
     if form.username.trim().is_empty() || form.password.len() < 8 {
         return redir_err(back, "username required, password ≥ 8 chars").into_response();
     }
-    let hash = auth::hash_password(&form.password);
+    if !crate::api::valid_username(form.username.trim()) {
+        return redir_err(back, "username must be 1-64 chars of [a-zA-Z0-9_.@-]").into_response();
+    }
     let role = form.role.unwrap_or_else(|| "user".into());
+    if !matches!(role.as_str(), "admin" | "user") {
+        return redir_err(back, "role must be admin or user").into_response();
+    }
+    let hash = auth::hash_password(&form.password);
     match state
         .storage
         .insert_user(form.username.trim(), &hash, &role)
@@ -1831,6 +1851,19 @@ async fn delete_user_form(
 ) -> Response {
     if !require_admin(&user) {
         return redir_err("/ui/admin", "admin required").into_response();
+    }
+    // Refuse self-delete and deleting the last admin (same as the API).
+    if let Ok(Some(me)) = state.storage.get_user_by_name(&user.0.name) {
+        if me.id == id {
+            return redir_err("/ui/admin", "cannot delete your own account").into_response();
+        }
+    }
+    let users = state.storage.list_users().unwrap_or_default();
+    let admins = users.iter().filter(|u| u.role == "admin").count();
+    if let Some(t) = users.iter().find(|u| u.id == id) {
+        if t.role == "admin" && admins <= 1 {
+            return redir_err("/ui/admin", "cannot delete the last admin user").into_response();
+        }
     }
     let _ = state.storage.delete_user(id);
     state.audit(None, &user.0.name, "user.delete", &id.to_string());
@@ -1853,7 +1886,7 @@ async fn create_token_form(
     }
     let token = auth::new_token("xrg");
     let hash = auth::token_hash(&token);
-    match state.storage.insert_token(form.name.trim(), &hash) {
+    match state.storage.insert_token(form.name.trim(), &hash, "admin") {
         Ok(_) => {
             state.audit(None, &user.0.name, "token.create", form.name.trim());
             // Token shown once via redirect.
