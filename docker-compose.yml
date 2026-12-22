@@ -11,6 +11,7 @@ services:
       - "8080:8080"   # UI + API + repository (HTTPS/RRDP)
       - "9657:9657"   # Prometheus metrics
     environment:
+      XR_DATA_DIR: /home/xrouteguard/data
       # XR_ADMIN_PASSWORD: change-me-please
       # XR_REPO_HTTPS_BASE: https://rpki.example.com/rpki
       # XR_REPO_RSYNC_BASE: rsync://rpki.example.com/rpki

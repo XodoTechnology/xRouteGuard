@@ -83,6 +83,7 @@ if [ ! -f "$ETC_DIR/xrouteguard.toml" ]; then
   if [ ! -f "$EXAMPLE" ] && [ "$BUILD_FROM_SOURCE" -eq 0 ]; then
     curl -fsSL "https://raw.githubusercontent.com/$REPO/main/xrouteguard.example.toml" -o "$EXAMPLE"
   fi
+  [ -f "$EXAMPLE" ] || die "could not obtain xrouteguard.example.toml"
   sed "s|^data_dir = .*|data_dir = \"$DATA_DIR\"|" "$EXAMPLE" > "$ETC_DIR/xrouteguard.toml"
   chmod 0640 "$ETC_DIR/xrouteguard.toml"
   chown root:xrouteguard "$ETC_DIR/xrouteguard.toml"
@@ -130,7 +131,7 @@ Done. xRouteGuard $VERSION installed.
 
   UI:       http://<host>:8080/ui/
   API:      http://<host>:8080/api/v1/
-  Metrics:  http://<host>:8080:9657/metrics  (default 0.0.0.0:9657)
+  Metrics:  http://<host>:9657/metrics
 
 First login: user 'admin' — password was generated on first start and is in
   journalctl -u xrouteguard   (or set XR_ADMIN_PASSWORD and restart).
