@@ -327,16 +327,27 @@ async fn login(
     State(state): State<Arc<AppState>>,
     Json(body): Json<LoginBody>,
 ) -> ApiResult<Response> {
+    if let Err(secs) = state.login_throttle_check(&body.username) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("too many failed attempts, retry in {secs}s"),
+        ));
+    }
     let user = state
         .storage
         .get_user_by_name(&body.username)?
-        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "invalid credentials"))?;
+        .ok_or_else(|| {
+            state.login_failed(&body.username);
+            ApiError::new(StatusCode::UNAUTHORIZED, "invalid credentials")
+        })?;
     if !auth::verify_password(&body.password, &user.password_hash) {
+        state.login_failed(&body.username);
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "invalid credentials",
         ));
     }
+    state.login_succeeded(&body.username);
     let token = auth::new_token("xrs");
     let hash = auth::token_hash(&token);
     let expires = crate::model::now() + (state.config.session_hours as i64) * 3600;

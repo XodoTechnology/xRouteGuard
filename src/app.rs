@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::metrics::Metrics;
 use crate::model::Ca;
 use crate::storage::Storage;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +18,9 @@ pub struct AppState {
     pub metrics: Arc<Metrics>,
     /// CAs marked for republication.
     dirty: Mutex<HashSet<i64>>,
+    /// Failed-login tracking for brute-force throttling:
+    /// username -> (consecutive failures, lockout-until unix ts).
+    login_attempts: Mutex<HashMap<String, (u32, i64)>>,
     /// HTTP client for outbound calls (provisioning, webhooks).
     pub http: reqwest::Client,
     /// Process start time (unix secs) for uptime metrics.
@@ -37,6 +40,7 @@ impl AppState {
             signer,
             metrics: Arc::new(Metrics::new()),
             dirty: Mutex::new(HashSet::new()),
+            login_attempts: Mutex::new(HashMap::new()),
             http,
             started_at: crate::model::now(),
         }
@@ -80,6 +84,40 @@ impl AppState {
         self.storage
             .get_ca(id)?
             .ok_or_else(|| Error::NotFound(format!("CA id {id} not found")))
+    }
+
+    // ---- login throttling ----
+
+    /// Err(seconds remaining) when the username is locked out.
+    pub fn login_throttle_check(&self, username: &str) -> std::result::Result<(), i64> {
+        let now = crate::model::now();
+        let mut m = self.login_attempts.lock().unwrap();
+        match m.get(username) {
+            Some((fails, locked_until)) if *fails >= 5 && *locked_until > now => {
+                Err((*locked_until - now).max(1))
+            }
+            Some((_, locked_until)) if *locked_until <= now => {
+                m.remove(username);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Record a failed login; locks the username for 5 minutes after
+    /// 5 consecutive failures.
+    pub fn login_failed(&self, username: &str) {
+        let mut m = self.login_attempts.lock().unwrap();
+        let e = m.entry(username.to_string()).or_default();
+        e.0 += 1;
+        if e.0 >= 5 {
+            e.1 = crate::model::now() + 300;
+        }
+    }
+
+    /// Clear the failure counter after a successful login.
+    pub fn login_succeeded(&self, username: &str) {
+        self.login_attempts.lock().unwrap().remove(username);
     }
 
     /// Record an audit entry (best-effort; errors logged not propagated).

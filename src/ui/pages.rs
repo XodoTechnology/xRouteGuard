@@ -507,17 +507,23 @@ struct LoginForm {
 
 async fn login_submit(State(state): State<Arc<AppState>>, Form(form): Form<LoginForm>) -> Response {
     let fail = |m: &str| Redirect::to(&format!("/ui/login?err={}", enc(m))).into_response();
+    if state.login_throttle_check(&form.username).is_err() {
+        return fail("too many failed attempts, try again later");
+    }
     let Some(user) = state
         .storage
         .get_user_by_name(&form.username)
         .ok()
         .flatten()
     else {
+        state.login_failed(&form.username);
         return fail("invalid credentials");
     };
     if !auth::verify_password(&form.password, &user.password_hash) {
+        state.login_failed(&form.username);
         return fail("invalid credentials");
     }
+    state.login_succeeded(&form.username);
     let token = auth::new_token("xrs");
     let hash = auth::token_hash(&token);
     let expires = crate::model::now() + (state.config.session_hours as i64) * 3600;

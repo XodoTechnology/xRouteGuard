@@ -178,6 +178,7 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
             state.clone(),
             xrouteguard::api::count_request,
         ))
+        .layer(axum::middleware::from_fn(security_headers))
         .with_state(state.clone());
 
     // ---- metrics listener ----
@@ -243,6 +244,29 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
             .await?;
     }
     Ok(())
+}
+
+/// Baseline security headers on every response.
+async fn security_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::HeaderValue;
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    h.insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+        ),
+    );
+    resp
 }
 
 /// Resolve on SIGINT or SIGTERM so `serve` shuts down cleanly under
