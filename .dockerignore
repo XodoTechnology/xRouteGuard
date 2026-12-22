@@ -1,0 +1,9 @@
+target/
+data/
+backups/
+*.toml
+!xrouteguard.example.toml
+.git/
+.gitignore
+Dockerfile
+.dockerignore

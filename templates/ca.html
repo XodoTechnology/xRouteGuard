@@ -79,6 +79,20 @@
       </form>
       {% endif %}
     </div>
+    {% if ca.parent_kind == "self_signed" && ca.status == "active" %}
+    <details style="margin-top:12px">
+      <summary class="muted small">Update TA resources (re-issue certificate)</summary>
+      <form method="post" action="/ui/cas/{{ ca.handle }}/rebootstrap" style="margin-top:8px">
+        <div class="grid">
+          <div><label>AS resources (comma separated)</label><input name="asn" type="text" value="{{ ca.res_asn }}"></div>
+          <div><label>IPv4</label><input name="ipv4" type="text" value="{{ ca.res_v4 }}"></div>
+          <div><label>IPv6</label><input name="ipv6" type="text" value="{{ ca.res_v6 }}"></div>
+        </div>
+        <div style="margin-top:8px"><button class="sm" type="submit">Re-issue TA cert</button></div>
+      </form>
+      <p class="muted small">Re-issues the self-signed certificate with the given resources (same key). ROAs/ASPs outside the new resources will fail validation until removed.</p>
+    </details>
+    {% endif %}
   </div>
 </div>
 {% endif %}

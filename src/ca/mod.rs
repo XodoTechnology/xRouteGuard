@@ -125,6 +125,53 @@ pub fn bootstrap_self_signed(
     if ca.status == CaStatus::Active {
         return Err(Error::Conflict("CA is already active".into()));
     }
+    issue_self_signed(state, &mut ca, resources)?;
+    ca.parent_kind = Some(ParentKind::SelfSigned);
+    state.storage.update_ca(&ca)?;
+    state.audit(
+        Some(ca_id),
+        "system",
+        "ca.bootstrap_ta",
+        "self-signed TA created",
+    );
+    state.mark_dirty(ca_id);
+    state.metrics.set_ca_status(&ca.handle, ca.status.as_str());
+    Ok(ca)
+}
+
+/// Re-issue an active self-signed TA certificate with new resources.
+/// The same signing key is reused; the new cert replaces `ca.cer` on the
+/// next publish. ROAs/ASPs outside the new resources stay published but
+/// fail validation until fixed — same behaviour as Krill.
+pub fn rebootstrap_ta(
+    state: &Arc<AppState>,
+    ca_id: i64,
+    resources: &Resources,
+    user: &str,
+) -> Result<Ca> {
+    let mut ca = state.ca_by_id(ca_id)?;
+    if ca.parent_kind != Some(ParentKind::SelfSigned) {
+        return Err(Error::BadRequest(
+            "only self-signed trust anchors can be re-bootstrapped".into(),
+        ));
+    }
+    if ca.status != CaStatus::Active {
+        return Err(Error::Conflict("CA is not active".into()));
+    }
+    issue_self_signed(state, &mut ca, resources)?;
+    state.storage.update_ca(&ca)?;
+    state.audit(
+        Some(ca_id),
+        user,
+        "ca.rebootstrap_ta",
+        "TA resources updated",
+    );
+    state.mark_dirty(ca_id);
+    Ok(ca)
+}
+
+/// Build and install a fresh self-signed certificate on `ca`.
+fn issue_self_signed(state: &Arc<AppState>, ca: &mut Ca, resources: &Resources) -> Result<()> {
     validate_resources_or_all(resources)?;
     let key_id = ca
         .key_id
@@ -143,22 +190,11 @@ pub fn bootstrap_self_signed(
         cert::validity_days(state.config.ta_cert_days),
         &uris,
     )?;
-    let der = cert::cert_to_der(&cert);
-    ca.cert_der = Some(der);
+    ca.cert_der = Some(cert::cert_to_der(&cert));
     ca.resources = Some(resources.clone());
     ca.status = CaStatus::Active;
-    ca.parent_kind = Some(ParentKind::SelfSigned);
     ca.updated_at = now();
-    state.storage.update_ca(&ca)?;
-    state.audit(
-        Some(ca_id),
-        "system",
-        "ca.bootstrap_ta",
-        "self-signed TA created",
-    );
-    state.mark_dirty(ca_id);
-    state.metrics.set_ca_status(&ca.handle, ca.status.as_str());
-    Ok(ca)
+    Ok(())
 }
 
 /// Prepare a CA for parent exchange (manual/provisioning/local).

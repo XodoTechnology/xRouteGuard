@@ -264,6 +264,61 @@ fn ta_roa_publish_roundtrip() {
 }
 
 #[test]
+fn ta_rebootstrap_updates_resources() {
+    let (_dir, state) = test_state();
+    let ca = new_ta(&state, "reboot-ta");
+
+    // Narrow the resources; cert must be re-issued.
+    let narrower = Resources {
+        asn: vec!["64500".into()],
+        ipv4: vec!["10.1.0.0/16".into()],
+        ipv6: vec![],
+    };
+    let ca = xrouteguard::ca::rebootstrap_ta(&state, ca.id, &narrower, "test").unwrap();
+    let cert =
+        rpki::repository::cert::Cert::decode(ca.cert_der.as_ref().unwrap().as_slice()).unwrap();
+    let res = xrouteguard::ca::resources::cert_resources(&cert);
+    assert_eq!(res.asn, vec!["64500".to_string()]);
+    assert_eq!(res.ipv4, vec!["10.1.0.0/16".to_string()]);
+    assert!(res.ipv6.is_empty());
+
+    // Same key is retained (SKI unchanged across re-issue).
+    let ski = cert.subject_key_identifier();
+    let ca2 = xrouteguard::ca::rebootstrap_ta(
+        &state,
+        ca.id,
+        &Resources {
+            asn: vec!["64500-64501".into()],
+            ipv4: vec!["10.1.0.0/16".into()],
+            ipv6: vec![],
+        },
+        "test",
+    )
+    .unwrap();
+    let cert2 =
+        rpki::repository::cert::Cert::decode(ca2.cert_der.as_ref().unwrap().as_slice()).unwrap();
+    assert_eq!(cert2.subject_key_identifier(), ski);
+
+    // Non-TA CAs cannot be re-bootstrapped.
+    let child = xrouteguard::ca::create_ca(
+        &state,
+        &xrouteguard::ca::NewCa {
+            handle: "not-ta".into(),
+            name: "not-ta".into(),
+            repo_rsync_base: None,
+            repo_https_base: None,
+            parent_kind: Some(ParentKind::Manual),
+            parent_ca_id: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        xrouteguard::ca::rebootstrap_ta(&state, child.id, &narrower, "test").is_err(),
+        "non-TA rebootstrap must fail"
+    );
+}
+
+#[test]
 fn rrdp_delta_on_second_publish() {
     let (_dir, state) = test_state();
     let ca = new_ta(&state, "delta-ta");

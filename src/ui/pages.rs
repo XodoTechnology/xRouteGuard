@@ -451,6 +451,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/ui/cas/new", get(cas_new))
         .route("/ui/cas/{handle}", get(ca_page))
         .route("/ui/cas/{handle}/bootstrap", post(bootstrap_form))
+        .route("/ui/cas/{handle}/rebootstrap", post(rebootstrap_form))
         .route("/ui/cas/{handle}/status", post(status_form))
         .route("/ui/cas/{handle}/delete", post(delete_ca_form))
         .route("/ui/cas/{handle}/exchange/start", post(exchange_start))
@@ -889,6 +890,34 @@ async fn bootstrap_form(
         Ok(_) => {
             kick_publish(&state, ca.id);
             redir_msg(&back, "trust anchor bootstrapped; publishing").into_response()
+        }
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+async fn rebootstrap_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+    Form(form): Form<BootstrapForm>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    let res = crate::model::Resources {
+        asn: parse_csv(&form.asn),
+        ipv4: parse_csv(&form.ipv4),
+        ipv6: parse_csv(&form.ipv6),
+    };
+    if res.is_empty() {
+        return redir_err(&back, "provide at least one resource").into_response();
+    }
+    match crate::ca::rebootstrap_ta(&state, ca.id, &res, &user.0.name) {
+        Ok(_) => {
+            kick_publish(&state, ca.id);
+            redir_msg(&back, "trust anchor re-issued with new resources").into_response()
         }
         Err(e) => redir_err(&back, &e.to_string()).into_response(),
     }

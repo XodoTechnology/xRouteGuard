@@ -211,6 +211,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/cas/{handle}", get(get_ca).delete(delete_ca))
         .route("/api/v1/cas/{handle}/status", post(set_status))
         .route("/api/v1/cas/{handle}/bootstrap", post(bootstrap))
+        .route("/api/v1/cas/{handle}/rebootstrap", post(rebootstrap))
         .route(
             "/api/v1/cas/{handle}/exchange",
             get(exchange_info).post(start_exchange),
@@ -460,6 +461,18 @@ async fn bootstrap(
     let ca = crate::ca::bootstrap_self_signed(&state, ca.id, &body.resources)?;
     state.audit(Some(ca.id), &user.name, "ca.bootstrap", "self-signed TA");
     // Kick a publish right away.
+    let _ = crate::publish::republish(&state, ca.id);
+    ok(ca_json(&state, &ca))
+}
+
+async fn rebootstrap(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(handle): Path<String>,
+    Json(body): Json<BootstrapBody>,
+) -> ApiResult<Json<Value>> {
+    let ca = state.ca_by_handle(&handle)?;
+    let ca = crate::ca::rebootstrap_ta(&state, ca.id, &body.resources, &user.name)?;
     let _ = crate::publish::republish(&state, ca.id);
     ok(ca_json(&state, &ca))
 }

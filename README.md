@@ -74,6 +74,22 @@ URIs are baked into certificates and manifests.
 3. Add ROAs under the CA's ROAs tab. The publish loop picks up changes
    automatically (15 s) and serves them under `/rpki/{handle}/`.
 
+### Docker
+
+```sh
+docker build -t xrouteguard .
+docker run -d --name xrouteguard \
+  -p 8080:8080 -p 9657:9657 \
+  -v xrg-data:/home/xrouteguard/data \
+  -e XR_ADMIN_PASSWORD=secret \
+  -e XR_REPO_HTTPS_BASE=https://rpki.example.com/rpki \
+  -e XR_REPO_RSYNC_BASE=rsync://rpki.example.com/rpki \
+  xrouteguard
+```
+
+Mount a config over `/etc/xrouteguard/xrouteguard.toml` for anything
+beyond env vars.
+
 ### CLI
 
 ```
