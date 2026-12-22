@@ -23,6 +23,7 @@ use crate::model::*;
 use chrono::TimeDelta;
 use rpki::crypto::signature::RpkiSignatureAlgorithm;
 use rpki::crypto::signer::Signer;
+use rpki::repository::aspa::AspaBuilder;
 use rpki::repository::cert::Cert;
 use rpki::repository::crl::{CrlEntry, TbsCertList};
 use rpki::repository::manifest::{FileAndHash, ManifestContent};
@@ -98,6 +99,24 @@ pub fn republish(state: &Arc<AppState>, ca_id: i64) -> Result<()> {
             rel_path: format!("roa-{}.asa", roa.id),
             uri: uri_string(&uris, &format!("roa-{}.asa", roa.id))?,
             kind: "roa",
+            content,
+        });
+    }
+
+    // --- ASPAs ---
+    let aspas = state.storage.list_aspas(ca_id)?;
+    for aspa in &aspas {
+        let (content, ee_serial_hex) = build_aspa(state, &ca, &uris, aspa, key_id)?;
+        if aspa.ee_serial != Some(ee_serial_hex.clone()) {
+            let mut a = aspa.clone();
+            a.ee_serial = Some(ee_serial_hex);
+            a.updated_at = now();
+            state.storage.update_aspa(&a)?;
+        }
+        files.push(RepoFile {
+            rel_path: format!("aspa-{}.asa", aspa.id),
+            uri: uri_string(&uris, &format!("aspa-{}.asa", aspa.id))?,
+            kind: "aspa",
             content,
         });
     }
@@ -313,6 +332,37 @@ fn build_roa(
 
 fn parse_prefix_checked(s: &str) -> Result<(std::net::IpAddr, u8)> {
     parse_prefix(s).map_err(Error::BadRequest)
+}
+
+// ================= ASPA =================
+
+fn build_aspa(
+    state: &Arc<AppState>,
+    _ca: &Ca,
+    uris: &RepoUris,
+    aspa: &Aspa,
+    key_id: i64,
+) -> Result<(Vec<u8>, String)> {
+    let signer = state.signer.as_ref();
+    let providers: Vec<Asn> = aspa.providers.iter().map(|a| Asn::from_u32(*a)).collect();
+    let builder = AspaBuilder::new(Asn::from_u32(aspa.customer_as), providers)
+        .map_err(|_| Error::BadRequest("duplicate provider AS".into()))?;
+
+    let ee_serial = Serial::short_random(signer, 12).map_err(|e| Error::crypto(e.to_string()))?;
+    let ee_serial_hex = hex::encode(ee_serial.into_array());
+
+    let obj_uri = rsync_uri(uris, &format!("aspa-{}.asa", aspa.id))?;
+    let sigobj = SignedObjectBuilder::new(
+        ee_serial,
+        validity_hours(state.config.ee_cert_hours),
+        rsync_uri(uris, "crl.der")?,
+        rsync_uri(uris, "ca.cer")?,
+        obj_uri,
+    );
+    let aspa_obj = builder
+        .finalize(sigobj, signer, &key_id)
+        .map_err(|e| Error::crypto(format!("ASPA signing failed: {e}")))?;
+    Ok((aspa_obj.to_captured().into_bytes().to_vec(), ee_serial_hex))
 }
 
 fn validity_hours(h: u32) -> Validity {

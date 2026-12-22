@@ -177,6 +177,24 @@ pub struct Roa {
     pub updated_at: i64,
 }
 
+/// An ASPA (Autonomous System Provider Authorization, RFC 6493):
+/// authorizes a customer AS to be reached via the listed provider ASes.
+#[derive(Clone, Debug)]
+pub struct Aspa {
+    pub id: i64,
+    pub ca_id: i64,
+    /// The customer AS being authorized.
+    pub customer_as: u32,
+    /// Authorized upstream provider ASes (sorted, deduplicated).
+    pub providers: Vec<u32>,
+    pub comment: String,
+    /// Serial of the EE certificate embedded in the signed object
+    /// (hex), recorded so it can be revoked on deletion.
+    pub ee_serial: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 /// A BGP announcement observed for one of our resources.
 #[derive(Clone, Debug)]
 pub struct BgpAnnouncement {

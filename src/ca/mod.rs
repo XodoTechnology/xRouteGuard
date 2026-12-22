@@ -382,6 +382,125 @@ pub fn list_roas(state: &Arc<AppState>, ca_id: i64) -> Result<Vec<Roa>> {
     state.storage.list_roas(ca_id)
 }
 
+// ================= ASPA (RFC 6493) =================
+
+/// Add an ASPA after validating customer/provider ASes against the CA cert.
+pub fn add_aspa(
+    state: &Arc<AppState>,
+    ca_id: i64,
+    customer_as: u32,
+    providers: Vec<u32>,
+    comment: &str,
+    user: &str,
+) -> Result<Aspa> {
+    let ca = state.ca_by_id(ca_id)?;
+    if ca.status != CaStatus::Active {
+        return Err(Error::Conflict("CA is not active".into()));
+    }
+    if providers.is_empty() {
+        return Err(Error::BadRequest(
+            "ASPA must list at least one provider AS".into(),
+        ));
+    }
+    if customer_as == 0 {
+        return Err(Error::BadRequest("customer AS 0 is reserved".into()));
+    }
+    if providers.contains(&customer_as) {
+        return Err(Error::BadRequest(
+            "customer AS cannot also be a provider".into(),
+        ));
+    }
+    let mut sorted = providers.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.len() != providers.len() {
+        return Err(Error::BadRequest("duplicate provider AS".into()));
+    }
+    // Duplicate (customer, providers) check.
+    for existing in state.storage.list_aspas(ca_id)? {
+        if existing.customer_as == customer_as && existing.providers == sorted {
+            return Err(Error::Conflict("identical ASPA already exists".into()));
+        }
+    }
+    // Coverage: customer + every provider must be in the CA's AS resources.
+    let cert_der = ca
+        .cert_der
+        .clone()
+        .ok_or_else(|| Error::Conflict("CA has no certificate".into()))?;
+    let cert = cert::parse_cert(&cert_der)?;
+    let asres = cert
+        .as_resources()
+        .clone()
+        .to_blocks()
+        .map_err(|_| Error::BadRequest("certificate has inherited AS resources".into()))?;
+    for asn in std::iter::once(&customer_as).chain(sorted.iter()) {
+        if !asres.contains_asn(rpki::repository::resources::Asn::from_u32(*asn)) {
+            return Err(Error::BadRequest(format!(
+                "AS{asn} is not covered by the CA certificate"
+            )));
+        }
+    }
+
+    let now = now();
+    let aspa = Aspa {
+        id: 0,
+        ca_id,
+        customer_as,
+        providers: sorted,
+        comment: comment.to_string(),
+        ee_serial: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let id = state.storage.insert_aspa(&aspa)?;
+    state.audit(
+        Some(ca_id),
+        user,
+        "aspa.add",
+        &format!("AS{} via {} provider(s)", customer_as, aspa.providers.len()),
+    );
+    state.mark_dirty(ca_id);
+    state.notify(
+        "aspa.added",
+        Some(ca_id),
+        serde_json::json!({
+            "customer_as": customer_as, "providers": aspa.providers,
+        }),
+    );
+    Ok(Aspa { id, ..aspa })
+}
+
+/// Delete an ASPA (revokes its EE certificate).
+pub fn delete_aspa(state: &Arc<AppState>, aspa_id: i64, user: &str) -> Result<Aspa> {
+    let aspa = state
+        .storage
+        .delete_aspa(aspa_id)?
+        .ok_or_else(|| Error::NotFound(format!("ASPA {aspa_id} not found")))?;
+    if let Some(serial) = &aspa.ee_serial {
+        state
+            .storage
+            .add_revoked(aspa.ca_id, serial, "aspa deleted")?;
+    }
+    state.audit(
+        Some(aspa.ca_id),
+        user,
+        "aspa.delete",
+        &format!("AS{} ASPA {}", aspa.customer_as, aspa.id),
+    );
+    state.mark_dirty(aspa.ca_id);
+    state.notify(
+        "aspa.deleted",
+        Some(aspa.ca_id),
+        serde_json::json!({"customer_as": aspa.customer_as, "id": aspa.id}),
+    );
+    Ok(aspa)
+}
+
+/// List ASPAs for a CA.
+pub fn list_aspas(state: &Arc<AppState>, ca_id: i64) -> Result<Vec<Aspa>> {
+    state.storage.list_aspas(ca_id)
+}
+
 fn roa_count(r: &Roa) -> usize {
     r.prefixes.len()
 }

@@ -10,6 +10,7 @@
 <div class="tabs">
   <a href="/ui/cas/{{ ca.handle }}" class="{% if tab == "overview" %}on{% endif %}">Overview</a>
   <a href="/ui/cas/{{ ca.handle }}?tab=roas" class="{% if tab == "roas" %}on{% endif %}">ROAs ({{ roas.len() }})</a>
+  <a href="/ui/cas/{{ ca.handle }}?tab=aspas" class="{% if tab == "aspas" %}on{% endif %}">ASPA ({{ aspas.len() }})</a>
   <a href="/ui/cas/{{ ca.handle }}?tab=exchange" class="{% if tab == "exchange" %}on{% endif %}">Exchange</a>
   <a href="/ui/cas/{{ ca.handle }}?tab=repo" class="{% if tab == "repo" %}on{% endif %}">Repository ({{ objects.len() }})</a>
   <a href="/ui/cas/{{ ca.handle }}?tab=bgp" class="{% if tab == "bgp" %}on{% endif %}">BGP</a>
@@ -110,6 +111,40 @@
 </tr>
 {% else %}
 <tr><td colspan="6" class="muted">No ROAs.</td></tr>
+{% endfor %}
+</table>
+</div>
+{% endif %}
+
+{% if tab == "aspas" %}
+<div class="card">
+<h2>Add ASPA</h2>
+<form method="post" action="/ui/cas/{{ ca.handle }}/aspas">
+  <div class="grid">
+    <div><label>Customer ASN</label><input name="customer_as" type="number" required placeholder="64500"></div>
+    <div><label>Provider ASes (comma separated)</label>
+      <input name="providers" type="text" required placeholder="64501, 64502"></div>
+    <div><label>Comment</label><input name="comment" type="text" placeholder="optional"></div>
+  </div>
+  <div style="margin-top:12px"><button type="submit">Add ASPA</button></div>
+</form>
+<p class="muted small">ASPA (RFC 6493) authorizes a customer AS to be reached via the listed provider ASes. Customer and providers must be covered by this CA's AS resources.</p>
+</div>
+<div class="card">
+<table>
+<tr><th>ID</th><th>Customer AS</th><th>Providers</th><th>Comment</th><th>Created</th><th></th></tr>
+{% for a in aspas %}
+<tr>
+  <td class="mono">{{ a.id }}</td>
+  <td class="mono">AS{{ a.customer_as }}</td>
+  <td class="mono small">{{ a.providers }}</td>
+  <td class="muted small">{{ a.comment }}</td>
+  <td class="muted small">{{ a.created }}</td>
+  <td><form class="inline" method="post" action="/ui/aspas/{{ a.id }}/delete"
+        onsubmit="return confirm('Delete ASPA {{ a.id }}?')"><button class="sm danger">Delete</button></form></td>
+</tr>
+{% else %}
+<tr><td colspan="6" class="muted">No ASPAs.</td></tr>
 {% endfor %}
 </table>
 </div>

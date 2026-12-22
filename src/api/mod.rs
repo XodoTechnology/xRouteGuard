@@ -106,6 +106,14 @@ fn roa_json(r: &crate::model::Roa) -> Value {
     })
 }
 
+fn aspa_json(a: &crate::model::Aspa) -> Value {
+    json!({
+        "id": a.id, "ca_id": a.ca_id, "customer_as": a.customer_as,
+        "providers": a.providers, "comment": a.comment,
+        "created_at": a.created_at, "updated_at": a.updated_at,
+    })
+}
+
 fn audit_json(a: &crate::model::AuditEntry) -> Value {
     json!({
         "id": a.id, "ts": a.ts, "ca_id": a.ca_id,
@@ -259,6 +267,8 @@ pub fn router() -> Router<Arc<AppState>> {
         // ROAs
         .route("/api/v1/cas/{handle}/roas", get(list_roas).post(add_roa))
         .route("/api/v1/roas/{id}", delete(delete_roa))
+        .route("/api/v1/cas/{handle}/aspas", get(list_aspas).post(add_aspa))
+        .route("/api/v1/aspas/{id}", delete(delete_aspa))
         // BGP
         .route(
             "/api/v1/cas/{handle}/bgp/announcements",
@@ -820,6 +830,54 @@ async fn delete_roa(
     ok(roa_json(&roa))
 }
 
+// ---- ASPA ----
+
+async fn list_aspas(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(handle): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let ca = state.ca_by_handle(&handle)?;
+    let aspas = crate::ca::list_aspas(&state, ca.id)?;
+    Ok(Json(
+        json!({"aspas": aspas.iter().map(aspa_json).collect::<Vec<_>>()}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct AddAspaBody {
+    customer_as: u32,
+    providers: Vec<u32>,
+    comment: Option<String>,
+}
+
+async fn add_aspa(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(handle): Path<String>,
+    Json(body): Json<AddAspaBody>,
+) -> ApiResult<Json<Value>> {
+    let ca = state.ca_by_handle(&handle)?;
+    let aspa = crate::ca::add_aspa(
+        &state,
+        ca.id,
+        body.customer_as,
+        body.providers,
+        body.comment.as_deref().unwrap_or(""),
+        &user.name,
+    )?;
+    ok(aspa_json(&aspa))
+}
+
+async fn delete_aspa(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let aspa = crate::ca::delete_aspa(&state, id, &user.name)?;
+    ok(aspa_json(&aspa))
+}
+
 // ---- BGP ----
 
 #[derive(Deserialize)]
@@ -1087,15 +1145,18 @@ async fn list_notifications(
 async fn stats(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiResult<Json<Value>> {
     let cas = state.storage.list_cas()?;
     let mut roas = 0i64;
+    let mut aspas = 0i64;
     let mut anns = 0i64;
     for ca in &cas {
         roas += state.storage.list_roas(ca.id)?.len() as i64;
+        aspas += state.storage.list_aspas(ca.id)?.len() as i64;
         anns += state.storage.count_announcements(ca.id)?;
     }
     ok(json!({
         "cas": cas.len(),
         "active_cas": cas.iter().filter(|c| c.status == crate::model::CaStatus::Active).count(),
         "roas": roas,
+        "aspas": aspas,
         "bgp_announcements": anns,
         "users": state.storage.list_users()?.len(),
         "uptime_secs": crate::model::now() - state.started_at,

@@ -95,6 +95,61 @@ fn ta_roa_publish_roundtrip() {
     );
     assert!(bad_asn.is_err(), "uncovered ASN must be rejected");
 
+    // ASPA inside covered AS resources.
+    xrouteguard::ca::add_aspa(
+        &state,
+        ca.id,
+        64500,
+        vec![64501, 64502],
+        "test aspa",
+        "test",
+    )
+    .unwrap();
+    // Validation failures.
+    assert!(xrouteguard::ca::add_aspa(
+        &state,
+        ca.id,
+        64500,
+        vec![64501],
+        "dup provider set ok",
+        "test"
+    )
+    .is_ok());
+    assert!(
+        xrouteguard::ca::add_aspa(&state, ca.id, 64500, vec![64501, 64501], "dupes", "test")
+            .is_err(),
+        "duplicate providers must be rejected"
+    );
+    assert!(
+        xrouteguard::ca::add_aspa(&state, ca.id, 64500, vec![64500], "self provider", "test")
+            .is_err(),
+        "customer cannot be its own provider"
+    );
+    assert!(
+        xrouteguard::ca::add_aspa(
+            &state,
+            ca.id,
+            65000,
+            vec![64501],
+            "uncovered customer",
+            "test"
+        )
+        .is_err(),
+        "uncovered customer AS must be rejected"
+    );
+    assert!(
+        xrouteguard::ca::add_aspa(
+            &state,
+            ca.id,
+            64503,
+            vec![65000],
+            "uncovered provider",
+            "test"
+        )
+        .is_err(),
+        "uncovered provider AS must be rejected"
+    );
+
     xrouteguard::publish::republish(&state, ca.id).unwrap();
 
     let dir = state.config.repo_ca_dir("test-ta");
@@ -136,7 +191,11 @@ fn ta_roa_publish_roundtrip() {
     .unwrap();
     let _ = manifest;
 
-    let roa_name = names.iter().find(|n| n.ends_with(".asa")).unwrap().clone();
+    let roa_name = names
+        .iter()
+        .find(|n| n.starts_with("roa-"))
+        .expect("no roa-*.asa published")
+        .clone();
     let roa = Roa::decode(std::fs::read(dir.join(&roa_name)).unwrap().as_slice(), true).unwrap();
     assert_eq!(
         roa.content().as_id(),
@@ -144,6 +203,36 @@ fn ta_roa_publish_roundtrip() {
     );
     assert!(!roa.content().v4_addrs().is_empty());
     assert!(!roa.content().v6_addrs().is_empty());
+
+    // ASPA objects parse and carry the right customer/providers.
+    let aspa_names: Vec<String> = names
+        .iter()
+        .filter(|n| n.starts_with("aspa-"))
+        .cloned()
+        .collect();
+    assert_eq!(aspa_names.len(), 2, "expected 2 ASPAs in {names:?}");
+    let mut saw_full = false;
+    for name in &aspa_names {
+        let aspa = rpki::repository::aspa::Aspa::decode(
+            std::fs::read(dir.join(name)).unwrap().as_slice(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            aspa.content().customer_as(),
+            rpki::repository::resources::Asn::from_u32(64500)
+        );
+        let providers: Vec<u32> = aspa
+            .content()
+            .provider_as_set()
+            .iter()
+            .map(|a| a.into_u32())
+            .collect();
+        if providers == vec![64501, 64502] {
+            saw_full = true;
+        }
+    }
+    assert!(saw_full, "no ASPA with providers [64501, 64502]");
 
     // ---- RRDP: notification + snapshot parse ----
     let notif = rpki::rrdp::NotificationFile::parse(

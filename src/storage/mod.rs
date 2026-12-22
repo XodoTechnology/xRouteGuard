@@ -57,6 +57,18 @@ CREATE TABLE IF NOT EXISTS roas (
 );
 CREATE INDEX IF NOT EXISTS idx_roas_ca ON roas(ca_id);
 
+CREATE TABLE IF NOT EXISTS aspas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ca_id INTEGER NOT NULL REFERENCES cas(id) ON DELETE CASCADE,
+    customer_as INTEGER NOT NULL,
+    providers_json TEXT NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    ee_serial TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_aspas_ca ON aspas(ca_id);
+
 CREATE TABLE IF NOT EXISTS bgp_announcements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ca_id INTEGER NOT NULL REFERENCES cas(id) ON DELETE CASCADE,
@@ -496,6 +508,83 @@ impl Storage {
             )?;
             let rows = stmt
                 .query_map(params![ca_id], roa_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
+    // ================= ASPAs =================
+
+    pub fn insert_aspa(&self, aspa: &Aspa) -> Result<i64> {
+        self.with_conn(|c| {
+            let pj = serde_json::to_string(&aspa.providers).unwrap_or_default();
+            c.execute(
+                "INSERT INTO aspas(ca_id, customer_as, providers_json, comment,
+                    ee_serial, created_at, updated_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    aspa.ca_id,
+                    aspa.customer_as as i64,
+                    pj,
+                    aspa.comment,
+                    aspa.ee_serial,
+                    aspa.created_at,
+                    aspa.updated_at
+                ],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    pub fn update_aspa(&self, aspa: &Aspa) -> Result<()> {
+        self.with_conn(|c| {
+            let pj = serde_json::to_string(&aspa.providers).unwrap_or_default();
+            c.execute(
+                "UPDATE aspas SET customer_as=?2, providers_json=?3, comment=?4,
+                    ee_serial=?5, updated_at=?6 WHERE id=?1",
+                params![
+                    aspa.id,
+                    aspa.customer_as as i64,
+                    pj,
+                    aspa.comment,
+                    aspa.ee_serial,
+                    aspa.updated_at
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_aspa(&self, id: i64) -> Result<Option<Aspa>> {
+        let existing = self.get_aspa(id)?;
+        self.with_conn(|c| {
+            c.execute("DELETE FROM aspas WHERE id=?1", params![id])?;
+            Ok(())
+        })?;
+        Ok(existing)
+    }
+
+    pub fn get_aspa(&self, id: i64) -> Result<Option<Aspa>> {
+        self.with_conn(|c| {
+            c.query_row(
+                "SELECT id, ca_id, customer_as, providers_json, comment, ee_serial,
+                    created_at, updated_at FROM aspas WHERE id=?1",
+                params![id],
+                aspa_from_row,
+            )
+            .optional()
+        })
+    }
+
+    pub fn list_aspas(&self, ca_id: i64) -> Result<Vec<Aspa>> {
+        self.with_conn(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, ca_id, customer_as, providers_json, comment, ee_serial,
+                    created_at, updated_at FROM aspas WHERE ca_id=?1
+                 ORDER BY customer_as, id",
+            )?;
+            let rows = stmt
+                .query_map(params![ca_id], aspa_from_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
         })
@@ -1325,6 +1414,20 @@ fn roa_from_row(row: &Row) -> rusqlite::Result<Roa> {
         ca_id: row.get(1)?,
         asn: row.get::<_, i64>(2)? as u32,
         prefixes: serde_json::from_str(&pj).unwrap_or_default(),
+        comment: row.get(4)?,
+        ee_serial: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
+fn aspa_from_row(row: &Row) -> rusqlite::Result<Aspa> {
+    let pj: String = row.get(3)?;
+    Ok(Aspa {
+        id: row.get(0)?,
+        ca_id: row.get(1)?,
+        customer_as: row.get::<_, i64>(2)? as u32,
+        providers: serde_json::from_str(&pj).unwrap_or_default(),
         comment: row.get(4)?,
         ee_serial: row.get(5)?,
         created_at: row.get(6)?,

@@ -156,6 +156,14 @@ struct PfxView {
     max_length: String,
 }
 
+struct AspaView {
+    id: i64,
+    customer_as: u32,
+    providers: String,
+    comment: String,
+    created: String,
+}
+
 struct ExView {
     has_id_cert: bool,
     has_child_request: bool,
@@ -296,6 +304,7 @@ struct CaPage<'a> {
     ca: CaView,
     children: Vec<CaMini>,
     roas: Vec<RoaView>,
+    aspas: Vec<AspaView>,
     ex: ExView,
     requests: Vec<ReqView>,
     objects: Vec<ObjView>,
@@ -471,6 +480,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/ui/exchange-requests/{id}/issue", post(issue_request_form))
         .route("/ui/cas/{handle}/roas", post(add_roa_form))
         .route("/ui/roas/{id}/delete", post(delete_roa_form))
+        .route("/ui/cas/{handle}/aspas", post(add_aspa_form))
+        .route("/ui/aspas/{id}/delete", post(delete_aspa_form))
         .route("/ui/audit", get(audit_page))
         .route("/ui/admin", get(admin_page))
         .route("/ui/admin/users", post(create_user_form))
@@ -719,6 +730,25 @@ async fn ca_page(
         })
         .collect();
 
+    let aspas = state
+        .storage
+        .list_aspas(ca.id)
+        .unwrap_or_default()
+        .iter()
+        .map(|a| AspaView {
+            id: a.id,
+            customer_as: a.customer_as,
+            providers: a
+                .providers
+                .iter()
+                .map(|p| format!("AS{p}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            comment: a.comment.clone(),
+            created: fmt_ts(a.created_at),
+        })
+        .collect();
+
     let objects = state
         .storage
         .list_repo_objects(ca.id)
@@ -818,6 +848,7 @@ async fn ca_page(
         ca: ca_v,
         children,
         roas,
+        aspas,
         ex: ex_view(&state, ca.id),
         requests,
         objects,
@@ -1236,6 +1267,77 @@ async fn delete_roa_form(
                 .map(|c| c.handle)
                 .unwrap_or_default();
             redir_msg(&format!("/ui/cas/{handle}?tab=roas"), "ROA deleted").into_response()
+        }
+        Err(e) => redir_err("/ui/cas", &e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct AddAspaForm {
+    customer_as: String,
+    providers: String,
+    comment: Option<String>,
+}
+
+async fn add_aspa_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+    Form(form): Form<AddAspaForm>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}?tab=aspas");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    let Ok(customer_as) = form.customer_as.trim().parse::<u32>() else {
+        return redir_err(&back, "invalid customer ASN").into_response();
+    };
+    let mut providers = Vec::new();
+    for tok in form.providers.split([',', ' ', '\n']) {
+        let tok = tok.trim().trim_start_matches("AS").trim();
+        if tok.is_empty() {
+            continue;
+        }
+        match tok.parse::<u32>() {
+            Ok(a) => providers.push(a),
+            Err(_) => {
+                return redir_err(&back, &format!("invalid provider AS {tok:?}")).into_response()
+            }
+        }
+    }
+    if providers.is_empty() {
+        return redir_err(&back, "no provider ASes given").into_response();
+    }
+    match crate::ca::add_aspa(
+        &state,
+        ca.id,
+        customer_as,
+        providers,
+        form.comment.as_deref().unwrap_or(""),
+        &user.0.name,
+    ) {
+        Ok(_) => {
+            kick_publish(&state, ca.id);
+            redir_msg(&back, "ASPA added").into_response()
+        }
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
+}
+
+async fn delete_aspa_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(id): Path<i64>,
+) -> Response {
+    match crate::ca::delete_aspa(&state, id, &user.0.name) {
+        Ok(a) => {
+            kick_publish(&state, a.ca_id);
+            let handle = state
+                .ca_by_id(a.ca_id)
+                .map(|c| c.handle)
+                .unwrap_or_default();
+            redir_msg(&format!("/ui/cas/{handle}?tab=aspas"), "ASPA deleted").into_response()
         }
         Err(e) => redir_err("/ui/cas", &e.to_string()).into_response(),
     }
