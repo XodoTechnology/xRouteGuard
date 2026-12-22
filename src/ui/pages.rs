@@ -490,6 +490,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/ui/admin/tokens", post(create_token_form))
         .route("/ui/admin/tokens/{id}/revoke", post(revoke_token_form))
         .route("/ui/admin/backups/run", post(run_backup_form))
+        .layer(tower_http::trace::TraceLayer::new_for_http())
 }
 
 // ================= auth pages =================

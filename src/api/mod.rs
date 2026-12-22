@@ -8,8 +8,9 @@ pub mod auth;
 
 use crate::app::AppState;
 use crate::error::Error;
-use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::extract::{FromRequestParts, Path, Query, Request, State};
 use axum::http::{header, request::Parts, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -294,6 +295,18 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/notifications", get(list_notifications))
         // stats
         .route("/api/v1/stats", get(stats))
+        .layer(tower_http::trace::TraceLayer::new_for_http())
+}
+
+/// Count every request for the `xrg_http_requests_total` metric.
+/// Applied once to the merged app in `main` via `from_fn_with_state`.
+pub async fn count_request(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    state.metrics.inc_http_request();
+    next.run(req).await
 }
 
 // ================= handlers =================

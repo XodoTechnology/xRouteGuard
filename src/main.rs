@@ -174,6 +174,10 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
             &format!("{prefix}/{{*path}}"),
             axum::routing::get(repo_file),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            xrouteguard::api::count_request,
+        ))
         .with_state(state.clone());
 
     // ---- metrics listener ----
