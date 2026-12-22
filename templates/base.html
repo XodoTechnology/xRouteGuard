@@ -53,7 +53,22 @@ form.inline { display:inline; }
 .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:14px; }
 .stat { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
 .stat .n { font-size:26px; font-weight:700; }
+.stat .n.small { font-size:15px; font-weight:600; word-break:break-all; }
 .stat .l { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.05em; }
+/* Form layout: consistent label-above-input fields. */
+.formgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px 16px; }
+.formgrid .full { grid-column:1 / -1; }
+.field { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.field > label { margin:0; }
+/* Key/value rows for URIs and metadata. */
+.kv { display:grid; grid-template-columns:110px 1fr; gap:6px 12px; align-items:start; }
+.kv .k { color:var(--mut); font-size:12.5px; padding-top:2px; }
+.kv .v { min-width:0; word-break:break-all; }
+.kv .v code { word-break:break-all; }
+.copybtn { background:none; border:1px solid var(--line); color:var(--mut); border-radius:5px;
+  font-size:11px; padding:1px 7px; cursor:pointer; margin-left:6px; vertical-align:middle; }
+.copybtn:hover { color:var(--fg); border-color:var(--acc); }
+.copied { color:var(--ok); }
 .tabs { display:flex; gap:4px; margin-bottom:14px; border-bottom:1px solid var(--line); }
 .tabs a { padding:8px 14px; color:var(--mut); border-bottom:2px solid transparent; }
 .tabs a.on { color:var(--fg); border-bottom-color:var(--acc); }
@@ -83,5 +98,19 @@ pre { background:var(--panel2); border:1px solid var(--line); border-radius:8px;
   <span class="muted small">xRouteGuard {{ version }}</span>
 </footer>
 </main>
+<script>
+function xrgCopy(btn, text) {
+  navigator.clipboard.writeText(text).then(function () {
+    var old = btn.textContent;
+    btn.textContent = 'copied';
+    btn.classList.add('copied');
+    setTimeout(function () { btn.textContent = old; btn.classList.remove('copied'); }, 1200);
+  }).catch(function () {
+    var ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+  });
+}
+</script>
 </body>
 </html>

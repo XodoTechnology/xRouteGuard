@@ -10,17 +10,18 @@
 {% if show_new %}
 <div class="card" style="margin-top:14px">
 <h2>New CA</h2>
+<p class="muted small">Create a CA record, then bootstrap it (self-signed), run an exchange, or accept child requests depending on the parent kind.</p>
 <form method="post" action="/ui/cas">
-  <div class="grid">
-    <div>
+  <div class="formgrid">
+    <div class="field">
       <label>Handle (a-z 0-9 -)</label>
       <input name="handle" type="text" required placeholder="acme">
     </div>
-    <div>
+    <div class="field">
       <label>Name</label>
       <input name="name" type="text" placeholder="Acme Corp">
     </div>
-    <div>
+    <div class="field">
       <label>Parent kind</label>
       <select name="parent_kind">
         <option value="self_signed">Self-signed trust anchor</option>
@@ -29,7 +30,7 @@
         <option value="local">Local parent CA</option>
       </select>
     </div>
-    <div>
+    <div class="field">
       <label>Local parent CA (only for kind=local)</label>
       <input name="parent_ca_id" type="number" placeholder="CA id">
     </div>

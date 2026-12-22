@@ -120,6 +120,7 @@ struct CaView {
     parent_kind: String,
     parent_ca_id: String,
     has_cert: bool,
+    cert_expires: String,
     manifest_number: i64,
     rrdp_serial: i64,
     rrdp_snapshot_serial: i64,
@@ -279,6 +280,8 @@ struct DashboardPage<'a> {
     cas_total: usize,
     cas_active: usize,
     roas_total: usize,
+    aspas_total: usize,
+    pending_requests: usize,
     anns_total: i64,
     uptime: String,
     repo_base: String,
@@ -397,6 +400,24 @@ fn render<T: Template>(t: &T) -> Html<String> {
     }
 }
 
+/// Human-readable cert expiry, e.g. "2027-06-01 (in 162d)" or "expired".
+fn cert_expiry(ca: &crate::model::Ca) -> String {
+    let Some(der) = &ca.cert_der else {
+        return String::new();
+    };
+    let Ok(cert) = crate::ca::cert::parse_cert(der) else {
+        return String::new();
+    };
+    let not_after: chrono::DateTime<chrono::Utc> = cert.validity().not_after().into();
+    let days = (not_after.timestamp() - crate::model::now()) / 86_400;
+    let date = not_after.format("%Y-%m-%d").to_string();
+    if days < 0 {
+        format!("{date} (expired {}d ago)", -days)
+    } else {
+        format!("{date} (in {days}d)")
+    }
+}
+
 fn ca_view(ca: &crate::model::Ca) -> CaView {
     let (ra, r4, r6, hr) = join_res(ca.resources.as_ref());
     let (qa, q4, q6, hq) = join_res(ca.requested_resources.as_ref());
@@ -411,6 +432,7 @@ fn ca_view(ca: &crate::model::Ca) -> CaView {
             .to_string(),
         parent_ca_id: ca.parent_ca_id.map(|i| i.to_string()).unwrap_or_default(),
         has_cert: ca.cert_der.is_some(),
+        cert_expires: cert_expiry(ca),
         manifest_number: ca.manifest_number,
         rrdp_serial: ca.rrdp_serial,
         rrdp_snapshot_serial: ca.rrdp_snapshot_serial,
@@ -597,10 +619,22 @@ async fn dashboard(
 ) -> Html<String> {
     let cas = state.storage.list_cas().unwrap_or_default();
     let mut roas = 0usize;
+    let mut aspas = 0usize;
     let mut anns = 0i64;
+    let mut pending = 0usize;
     for ca in &cas {
         roas += state.storage.list_roas(ca.id).map(|v| v.len()).unwrap_or(0);
+        aspas += state
+            .storage
+            .list_aspas(ca.id)
+            .map(|v| v.len())
+            .unwrap_or(0);
         anns += state.storage.count_announcements(ca.id).unwrap_or(0);
+        pending += state
+            .storage
+            .list_exchange_requests(ca.id, Some("pending"))
+            .map(|v| v.len())
+            .unwrap_or(0);
     }
     let cas_active = cas
         .iter()
@@ -615,6 +649,8 @@ async fn dashboard(
         cas_total: cas.len(),
         cas_active,
         roas_total: roas,
+        aspas_total: aspas,
+        pending_requests: pending,
         anns_total: anns,
         uptime: fmt_dur(crate::model::now() - state.started_at),
         repo_base: state.config.repo_https_base.clone(),

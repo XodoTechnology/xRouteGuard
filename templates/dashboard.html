@@ -2,14 +2,20 @@
 {% block title %}Dashboard — xRouteGuard{% endblock %}
 {% block nav_dash %}on{% endblock %}
 {% block content %}
-<h1>Dashboard</h1>
-<div class="grid">
+<div class="row" style="justify-content:space-between">
+  <h1 style="margin:0">Dashboard</h1>
+  <a class="btn" href="/ui/cas/new">+ New CA</a>
+</div>
+
+<div class="grid" style="margin-top:16px">
   <div class="stat"><div class="n">{{ cas_total }}</div><div class="l">CAs</div></div>
   <div class="stat"><div class="n">{{ cas_active }}</div><div class="l">Active</div></div>
   <div class="stat"><div class="n">{{ roas_total }}</div><div class="l">ROAs</div></div>
+  <div class="stat"><div class="n">{{ aspas_total }}</div><div class="l">ASPAs</div></div>
+  <div class="stat"><div class="n">{{ pending_requests }}</div><div class="l">Pending requests</div></div>
   <div class="stat"><div class="n">{{ anns_total }}</div><div class="l">BGP announcements</div></div>
   <div class="stat"><div class="n">{{ uptime }}</div><div class="l">Uptime</div></div>
-  <div class="stat"><div class="n">{{ repo_base }}</div><div class="l">Repo base</div></div>
+  <div class="stat"><div class="n small"><a href="{{ repo_base }}/" target="_blank"><code>{{ repo_base }}</code></a></div><div class="l">Repo base</div></div>
 </div>
 
 <h2>CAs</h2>
@@ -26,7 +32,7 @@
   <td class="muted small">{{ c.updated }}</td>
 </tr>
 {% else %}
-<tr><td colspan="6" class="muted">No CAs yet — <a href="/ui/cas">create one</a>.</td></tr>
+<tr><td colspan="6" class="muted">No CAs yet — <a href="/ui/cas/new">create one</a>.</td></tr>
 {% endfor %}
 </table>
 </div>

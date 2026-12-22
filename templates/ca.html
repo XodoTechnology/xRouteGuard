@@ -22,43 +22,62 @@
   <div class="card">
     <h2>Certificate</h2>
     {% if ca.has_cert %}
-      <div class="row"><span class="muted">Status:</span> <span class="badge b-active">certified</span></div>
-      <div class="row" style="margin-top:6px"><span class="muted">Manifest #:</span> <code>{{ ca.manifest_number }}</code></div>
-      <div class="row" style="margin-top:6px"><span class="muted">RRDP serial:</span> <code>{{ ca.rrdp_serial }}</code></div>
-      <div class="row" style="margin-top:6px"><span class="muted">Snapshot serial:</span> <code>{{ ca.rrdp_snapshot_serial }}</code></div>
-      <div class="row" style="margin-top:6px"><span class="muted">Dirty:</span> {{ ca.dirty }}</div>
-      <div class="row" style="margin-top:6px"><span class="muted">Updated:</span> <span class="muted small">{{ ca.updated }}</span></div>
-      <div class="row" style="margin-top:10px">
+      <div class="kv">
+        <span class="k">Status</span><span class="v"><span class="badge b-active">certified</span></span>
+        <span class="k">Expires</span><span class="v">{{ ca.cert_expires }}</span>
+        <span class="k">Manifest #</span><span class="v"><code>{{ ca.manifest_number }}</code></span>
+        <span class="k">RRDP serial</span><span class="v"><code>{{ ca.rrdp_serial }}</code></span>
+        <span class="k">Snapshot</span><span class="v"><code>{{ ca.rrdp_snapshot_serial }}</code></span>
+        <span class="k">Dirty</span><span class="v">{{ ca.dirty }}</span>
+        <span class="k">Updated</span><span class="v muted small">{{ ca.updated }}</span>
+      </div>
+      <div style="margin-top:12px">
         <a class="btn sm ghost" href="/api/v1/cas/{{ ca.handle }}/cert">Download certificate (DER)</a>
       </div>
     {% else %}
       <div class="muted">No certificate yet.</div>
     {% endif %}
     <h2 style="margin-top:16px">Parent</h2>
-    <div class="row"><span class="muted">Kind:</span> <span class="badge b-{{ ca.parent_kind }}">{{ ca.parent_kind }}</span></div>
-    {% if ca.parent_ca_id.len() > 0 %}<div class="row" style="margin-top:6px"><span class="muted">Parent CA id:</span> <code>{{ ca.parent_ca_id }}</code></div>{% endif %}
+    <div class="kv">
+      <span class="k">Kind</span><span class="v"><span class="badge b-{{ ca.parent_kind }}">{{ ca.parent_kind }}</span></span>
+      {% if ca.parent_ca_id.len() > 0 %}<span class="k">Parent CA</span><span class="v"><code>{{ ca.parent_ca_id }}</code></span>{% endif %}
+    </div>
   </div>
   <div class="card">
     <h2>Resources</h2>
     {% if ca.has_resources %}
-      <div class="small"><span class="muted">AS:</span> <code>{{ ca.res_asn }}</code></div>
-      <div class="small" style="margin-top:4px"><span class="muted">IPv4:</span> <code>{{ ca.res_v4 }}</code></div>
-      <div class="small" style="margin-top:4px"><span class="muted">IPv6:</span> <code>{{ ca.res_v6 }}</code></div>
+      <div class="kv">
+        <span class="k">AS</span><span class="v"><code>{{ ca.res_asn }}</code></span>
+        <span class="k">IPv4</span><span class="v"><code>{{ ca.res_v4 }}</code></span>
+        <span class="k">IPv6</span><span class="v"><code>{{ ca.res_v6 }}</code></span>
+      </div>
     {% else %}
       <div class="muted">No certified resources yet.</div>
     {% endif %}
     {% if ca.has_requested %}
       <h2 style="margin-top:16px">Requested</h2>
-      <div class="small"><span class="muted">AS:</span> <code>{{ ca.req_asn }}</code></div>
-      <div class="small" style="margin-top:4px"><span class="muted">IPv4:</span> <code>{{ ca.req_v4 }}</code></div>
-      <div class="small" style="margin-top:4px"><span class="muted">IPv6:</span> <code>{{ ca.req_v6 }}</code></div>
+      <div class="kv">
+        <span class="k">AS</span><span class="v"><code>{{ ca.req_asn }}</code></span>
+        <span class="k">IPv4</span><span class="v"><code>{{ ca.req_v4 }}</code></span>
+        <span class="k">IPv6</span><span class="v"><code>{{ ca.req_v6 }}</code></span>
+      </div>
     {% endif %}
   </div>
   <div class="card">
     <h2>Repository URIs</h2>
-    <div class="small"><span class="muted">rsync:</span> <code>{{ ca.repo_rsync_base }}</code></div>
-    <div class="small" style="margin-top:4px"><span class="muted">https:</span> <code>{{ ca.repo_https_base }}</code></div>
-    {% if ca.notify_uri.len() > 0 %}<div class="small" style="margin-top:4px"><span class="muted">notify:</span> <code>{{ ca.notify_uri }}</code></div>{% endif %}
+    <div class="kv">
+      <span class="k">rsync</span>
+      <span class="v"><code>{{ ca.repo_rsync_base }}</code>
+        <button class="copybtn" onclick="xrgCopy(this, '{{ ca.repo_rsync_base }}')">copy</button></span>
+      <span class="k">https</span>
+      <span class="v"><code>{{ ca.repo_https_base }}</code>
+        <button class="copybtn" onclick="xrgCopy(this, '{{ ca.repo_https_base }}')">copy</button></span>
+      {% if ca.notify_uri.len() > 0 %}
+      <span class="k">notify</span>
+      <span class="v"><code>{{ ca.notify_uri }}</code>
+        <button class="copybtn" onclick="xrgCopy(this, '{{ ca.notify_uri }}')">copy</button></span>
+      {% endif %}
+    </div>
     <h2 style="margin-top:16px">Children</h2>
     {% if children.is_empty() %}<div class="muted">None.</div>{% endif %}
     {% for ch in children %}
@@ -86,10 +105,10 @@
     <details style="margin-top:12px">
       <summary class="muted small">Update TA resources (re-issue certificate)</summary>
       <form method="post" action="/ui/cas/{{ ca.handle }}/rebootstrap" style="margin-top:8px">
-        <div class="grid">
-          <div><label>AS resources (comma separated)</label><input name="asn" type="text" value="{{ ca.res_asn }}"></div>
-          <div><label>IPv4</label><input name="ipv4" type="text" value="{{ ca.res_v4 }}"></div>
-          <div><label>IPv6</label><input name="ipv6" type="text" value="{{ ca.res_v6 }}"></div>
+        <div class="formgrid">
+          <div class="field"><label>AS resources (comma separated)</label><input name="asn" type="text" value="{{ ca.res_asn }}"></div>
+          <div class="field"><label>IPv4</label><input name="ipv4" type="text" value="{{ ca.res_v4 }}"></div>
+          <div class="field"><label>IPv6</label><input name="ipv6" type="text" value="{{ ca.res_v6 }}"></div>
         </div>
         <div style="margin-top:8px"><button class="sm" type="submit">Re-issue TA cert</button></div>
       </form>
@@ -103,12 +122,13 @@
 {% if tab == "roas" %}
 <div class="card">
 <h2>Add ROA</h2>
+<p class="muted small">Authorizes an origin AS for the listed prefixes. Prefixes must be covered by this CA's certificate.</p>
 <form method="post" action="/ui/cas/{{ ca.handle }}/roas">
-  <div class="grid">
-    <div><label>Origin ASN</label><input name="asn" type="number" required placeholder="64500"></div>
-    <div><label>Prefixes (one per line, optional maxLength after space)</label>
+  <div class="formgrid">
+    <div class="field"><label>Origin ASN</label><input name="asn" type="number" required placeholder="64500"></div>
+    <div class="field"><label>Comment</label><input name="comment" type="text" placeholder="optional"></div>
+    <div class="field full"><label>Prefixes — one per line, optional maxLength after a space</label>
       <textarea name="prefixes" placeholder="10.0.0.0/8&#10;2001:db8::/32 48"></textarea></div>
-    <div><label>Comment</label><input name="comment" type="text" placeholder="optional"></div>
   </div>
   <div style="margin-top:12px"><button type="submit">Add ROA</button></div>
 </form>
@@ -136,16 +156,16 @@
 {% if tab == "aspas" %}
 <div class="card">
 <h2>Add ASPA</h2>
+<p class="muted small">ASPA (RFC 6493) authorizes a customer AS to be reached via the listed provider ASes. Customer and providers must be covered by this CA's AS resources.</p>
 <form method="post" action="/ui/cas/{{ ca.handle }}/aspas">
-  <div class="grid">
-    <div><label>Customer ASN</label><input name="customer_as" type="number" required placeholder="64500"></div>
-    <div><label>Provider ASes (comma separated)</label>
+  <div class="formgrid">
+    <div class="field"><label>Customer ASN</label><input name="customer_as" type="number" required placeholder="64500"></div>
+    <div class="field"><label>Provider ASes (comma separated)</label>
       <input name="providers" type="text" required placeholder="64501, 64502"></div>
-    <div><label>Comment</label><input name="comment" type="text" placeholder="optional"></div>
+    <div class="field"><label>Comment</label><input name="comment" type="text" placeholder="optional"></div>
   </div>
   <div style="margin-top:12px"><button type="submit">Add ASPA</button></div>
 </form>
-<p class="muted small">ASPA (RFC 6493) authorizes a customer AS to be reached via the listed provider ASes. Customer and providers must be covered by this CA's AS resources.</p>
 </div>
 <div class="card">
 <table>
@@ -187,12 +207,14 @@
 <h2>Bootstrap trust anchor</h2>
 <p class="muted small">Create a self-signed CA certificate covering the resources below. Use comma-separated values.</p>
 <form method="post" action="/ui/cas/{{ ca.handle }}/bootstrap">
-  <label>AS numbers (comma separated, ranges ok)</label>
-  <input name="asn" type="text" placeholder="64500, 64510-64520">
-  <label>IPv4 prefixes (comma separated)</label>
-  <input name="ipv4" type="text" placeholder="10.0.0.0/8, 192.0.2.0/24">
-  <label>IPv6 prefixes (comma separated)</label>
-  <input name="ipv6" type="text" placeholder="2001:db8::/32">
+  <div class="formgrid">
+    <div class="field"><label>AS numbers (comma separated, ranges ok)</label>
+      <input name="asn" type="text" placeholder="64500, 64510-64520"></div>
+    <div class="field"><label>IPv4 prefixes (comma separated)</label>
+      <input name="ipv4" type="text" placeholder="10.0.0.0/8, 192.0.2.0/24"></div>
+    <div class="field"><label>IPv6 prefixes (comma separated)</label>
+      <input name="ipv6" type="text" placeholder="2001:db8::/32"></div>
+  </div>
   <div style="margin-top:12px"><button type="submit">Bootstrap self-signed TA</button></div>
 </form>
 </div>
@@ -213,8 +235,11 @@
 <div class="card">
 <h2>Provisioning service</h2>
 <form method="post" action="/ui/cas/{{ ca.handle }}/exchange/service-uri" class="row">
-  <input name="service_uri" type="text" style="flex:1" placeholder="https://parent.example/rpki/provisioning" value="{{ ex.service_uri }}">
-  <button class="sm" type="submit">Set URI</button>
+  <div class="field" style="flex:1">
+    <label>RFC 6492 service URI</label>
+    <input name="service_uri" type="text" placeholder="https://parent.example/rpki/provisioning" value="{{ ex.service_uri }}">
+  </div>
+  <button class="sm" type="submit" style="align-self:end">Set URI</button>
 </form>
 {% if ex.csr_ready %}
 <form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/exchange/issue" style="margin-top:10px">
