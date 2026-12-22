@@ -213,6 +213,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/cas/{handle}/status", post(set_status))
         .route("/api/v1/cas/{handle}/bootstrap", post(bootstrap))
         .route("/api/v1/cas/{handle}/rebootstrap", post(rebootstrap))
+        .route("/api/v1/cas/{handle}/reparent", post(reparent))
         .route(
             "/api/v1/cas/{handle}/exchange",
             get(exchange_info).post(start_exchange),
@@ -504,6 +505,37 @@ async fn rebootstrap(
 ) -> ApiResult<Json<Value>> {
     let ca = state.ca_by_handle(&handle)?;
     let ca = crate::ca::rebootstrap_ta(&state, ca.id, &body.resources, &user.name)?;
+    let _ = crate::publish::republish(&state, ca.id);
+    ok(ca_json(&state, &ca))
+}
+
+#[derive(Deserialize)]
+struct ReparentBody {
+    parent_kind: String,
+    parent_ca_id: Option<i64>,
+    service_uri: Option<String>,
+    requested_resources: Option<crate::model::Resources>,
+}
+
+/// Move a CA to a different parent (new local parent, manual RFC 8183
+/// exchange, or RFC 6492 provisioning endpoint). Best-effort revokes the
+/// certificate at the previous provisioning parent first.
+async fn reparent(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(handle): Path<String>,
+    Json(body): Json<ReparentBody>,
+) -> ApiResult<Json<Value>> {
+    let ca = state.ca_by_handle(&handle)?;
+    let kind = crate::model::ParentKind::parse(&body.parent_kind)
+        .ok_or_else(|| Error::BadRequest(format!("unknown parent_kind {:?}", body.parent_kind)))?;
+    let spec = crate::ca::ReparentSpec {
+        parent_kind: kind,
+        parent_ca_id: body.parent_ca_id,
+        service_uri: body.service_uri,
+        requested: body.requested_resources,
+    };
+    let ca = crate::ca::reparent_ca(&state, ca.id, &spec, &user.name).await?;
     let _ = crate::publish::republish(&state, ca.id);
     ok(ca_json(&state, &ca))
 }

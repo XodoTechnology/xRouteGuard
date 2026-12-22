@@ -2,6 +2,7 @@
 
 use askama::Template;
 use axum::extract::{Form, FromRequestParts, Path, Query, State};
+use axum::http::header;
 use axum::http::request::Parts;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -118,7 +119,7 @@ struct CaView {
     name: String,
     status: String,
     parent_kind: String,
-    parent_ca_id: String,
+    parent_handle: String,
     has_cert: bool,
     cert_expires: String,
     manifest_number: i64,
@@ -140,8 +141,24 @@ struct CaView {
 }
 
 struct CaMini {
+    id: i64,
     handle: String,
+    name: String,
     status: String,
+    /// Compact allocation summary, e.g. "AS×2 v4×1 v6×0".
+    resources: String,
+}
+
+fn res_counts(r: Option<&crate::model::Resources>) -> String {
+    match r {
+        Some(res) if !res.is_empty() => format!(
+            "AS×{} v4×{} v6×{}",
+            res.asn.len(),
+            res.ipv4.len(),
+            res.ipv6.len()
+        ),
+        _ => String::new(),
+    }
 }
 
 struct RoaView {
@@ -174,6 +191,8 @@ struct ExView {
     last_error: String,
     service_uri: String,
     parent_handle: String,
+    /// Summary of the previous parent recorded by a re-parent operation.
+    prev_parent: String,
 }
 
 struct ReqView {
@@ -260,6 +279,19 @@ struct NotifView {
     payload: String,
 }
 
+// ================= embedded fonts (IRRd3 design system) =================
+
+const INTER_WOFF2: &[u8] = include_bytes!("../../assets/fonts/inter.woff2");
+const JETBRAINS_WOFF2: &[u8] = include_bytes!("../../assets/fonts/jetbrains-mono.woff2");
+
+async fn font_inter() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "font/woff2")], INTER_WOFF2)
+}
+
+async fn font_jetbrains() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "font/woff2")], JETBRAINS_WOFF2)
+}
+
 // ================= templates =================
 
 #[derive(Template)]
@@ -273,6 +305,7 @@ struct LoginPage {
 #[template(path = "dashboard.html")]
 struct DashboardPage<'a> {
     user: &'a str,
+    avatar: String,
     admin: bool,
     msg: String,
     err: String,
@@ -292,6 +325,7 @@ struct DashboardPage<'a> {
 #[template(path = "cas.html")]
 struct CasPage<'a> {
     user: &'a str,
+    avatar: String,
     admin: bool,
     msg: String,
     err: String,
@@ -304,6 +338,7 @@ struct CasPage<'a> {
 #[template(path = "ca.html")]
 struct CaPage<'a> {
     user: &'a str,
+    avatar: String,
     admin: bool,
     msg: String,
     err: String,
@@ -311,6 +346,7 @@ struct CaPage<'a> {
     tab: String,
     ca: CaView,
     children: Vec<CaMini>,
+    cas_options: Vec<CaMini>,
     roas: Vec<RoaView>,
     aspas: Vec<AspaView>,
     ex: ExView,
@@ -325,6 +361,7 @@ struct CaPage<'a> {
 #[template(path = "audit.html")]
 struct AuditPage<'a> {
     user: &'a str,
+    avatar: String,
     admin: bool,
     msg: String,
     err: String,
@@ -336,6 +373,7 @@ struct AuditPage<'a> {
 #[template(path = "admin.html")]
 struct AdminPage<'a> {
     user: &'a str,
+    avatar: String,
     admin: bool,
     msg: String,
     err: String,
@@ -390,6 +428,14 @@ fn parse_csv(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// Uppercase first character of the username for the sidebar avatar.
+fn avatar(name: &str) -> String {
+    name.chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".into())
+}
+
 fn render<T: Template>(t: &T) -> Html<String> {
     match t.render() {
         Ok(s) => Html(s),
@@ -430,7 +476,7 @@ fn ca_view(ca: &crate::model::Ca) -> CaView {
             .map(|k| k.as_str())
             .unwrap_or("none")
             .to_string(),
-        parent_ca_id: ca.parent_ca_id.map(|i| i.to_string()).unwrap_or_default(),
+        parent_handle: String::new(),
         has_cert: ca.cert_der.is_some(),
         cert_expires: cert_expiry(ca),
         manifest_number: ca.manifest_number,
@@ -465,6 +511,7 @@ fn ex_view(state: &Arc<AppState>, ca_id: i64) -> ExView {
         last_error: s("last_error"),
         service_uri: s("service_uri"),
         parent_handle: s("parent_handle"),
+        prev_parent: s("prev_parent"),
     }
 }
 
@@ -472,6 +519,8 @@ fn ex_view(state: &Arc<AppState>, ca_id: i64) -> ExView {
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/ui/static/fonts/inter.woff2", get(font_inter))
+        .route("/ui/static/fonts/jetbrains-mono.woff2", get(font_jetbrains))
         .route("/ui/login", get(login_page).post(login_submit))
         .route("/ui/logout", post(logout))
         .route("/ui", get(dashboard))
@@ -481,6 +530,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/ui/cas/{handle}", get(ca_page))
         .route("/ui/cas/{handle}/bootstrap", post(bootstrap_form))
         .route("/ui/cas/{handle}/rebootstrap", post(rebootstrap_form))
+        .route("/ui/cas/{handle}/reparent", post(reparent_form))
         .route("/ui/cas/{handle}/status", post(status_form))
         .route("/ui/cas/{handle}/delete", post(delete_ca_form))
         .route("/ui/cas/{handle}/exchange/start", post(exchange_start))
@@ -642,6 +692,7 @@ async fn dashboard(
         .count();
     render(&DashboardPage {
         user: &user.0.name,
+        avatar: avatar(&user.0.name),
         admin: user.0.is_admin(),
         msg: f.msg(),
         err: f.err(),
@@ -668,6 +719,7 @@ async fn cas_page(
     let cas = state.storage.list_cas().unwrap_or_default();
     render(&CasPage {
         user: &user.0.name,
+        avatar: avatar(&user.0.name),
         admin: user.0.is_admin(),
         msg: q.flash.msg(),
         err: q.flash.err(),
@@ -755,17 +807,36 @@ async fn ca_page(
         Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
     };
     let tab = q.tab.unwrap_or_else(|| "overview".into());
+    let mini = |c: &crate::model::Ca| CaMini {
+        id: c.id,
+        handle: c.handle.clone(),
+        name: c.name.clone(),
+        status: c.status.as_str().to_string(),
+        resources: res_counts(c.resources.as_ref()),
+    };
     let children: Vec<CaMini> = state
         .storage
         .list_children(ca.id)
         .unwrap_or_default()
         .iter()
-        .map(|c| CaMini {
-            handle: c.handle.clone(),
-            status: c.status.as_str().to_string(),
-        })
+        .map(&mini)
         .collect();
-    let ca_v = ca_view(&ca);
+    // Candidate parents for the re-parent form: every other active CA.
+    let cas_options: Vec<CaMini> = state
+        .storage
+        .list_cas()
+        .unwrap_or_default()
+        .iter()
+        .filter(|c| c.id != ca.id && c.status == crate::model::CaStatus::Active)
+        .map(&mini)
+        .collect();
+    let mut ca_v = ca_view(&ca);
+    if let Some(pid) = ca.parent_ca_id {
+        ca_v.parent_handle = state
+            .ca_by_id(pid)
+            .map(|p| p.handle)
+            .unwrap_or_else(|_| format!("#{pid}"));
+    }
 
     let roas = state
         .storage
@@ -899,6 +970,7 @@ async fn ca_page(
 
     render(&CaPage {
         user: &user.0.name,
+        avatar: avatar(&user.0.name),
         admin: user.0.is_admin(),
         msg: q.flash.msg(),
         err: q.flash.err(),
@@ -906,6 +978,7 @@ async fn ca_page(
         tab,
         ca: ca_v,
         children,
+        cas_options,
         roas,
         aspas,
         ex: ex_view(&state, ca.id),
@@ -1156,6 +1229,60 @@ fn decode_cert(input: &str) -> std::result::Result<Vec<u8>, String> {
 #[derive(Deserialize)]
 struct ServiceUriForm {
     service_uri: String,
+}
+
+#[derive(Deserialize)]
+struct ReparentForm {
+    parent_kind: String,
+    parent_ca_id: String,
+    service_uri: String,
+    asn: String,
+    ipv4: String,
+    ipv6: String,
+}
+
+async fn reparent_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(handle): Path<String>,
+    Form(form): Form<ReparentForm>,
+) -> Response {
+    let back = format!("/ui/cas/{handle}?tab=exchange");
+    let ca = match state.ca_by_handle(&handle) {
+        Ok(c) => c,
+        Err(e) => return redir_err("/ui/cas", &e.to_string()).into_response(),
+    };
+    let kind = match crate::model::ParentKind::parse(form.parent_kind.trim()) {
+        Some(k) => k,
+        None => return redir_err(&back, "unknown parent kind").into_response(),
+    };
+    let parent_ca_id = form.parent_ca_id.trim().parse::<i64>().ok();
+    let requested = crate::model::Resources {
+        asn: parse_csv(&form.asn),
+        ipv4: parse_csv(&form.ipv4),
+        ipv6: parse_csv(&form.ipv6),
+    };
+    let spec = crate::ca::ReparentSpec {
+        parent_kind: kind,
+        parent_ca_id,
+        service_uri: if form.service_uri.trim().is_empty() {
+            None
+        } else {
+            Some(form.service_uri.trim().to_string())
+        },
+        requested: if requested.is_empty() {
+            None
+        } else {
+            Some(requested)
+        },
+    };
+    match crate::ca::reparent_ca(&state, ca.id, &spec, &user.0.name).await {
+        Ok(_) => {
+            kick_publish(&state, ca.id);
+            redir_msg(&back, "re-parented; exchange restarted").into_response()
+        }
+        Err(e) => redir_err(&back, &e.to_string()).into_response(),
+    }
 }
 
 async fn service_uri_form(
@@ -1447,6 +1574,7 @@ async fn audit_page(
         .collect();
     render(&AuditPage {
         user: &user.0.name,
+        avatar: avatar(&user.0.name),
         admin: user.0.is_admin(),
         msg: f.msg(),
         err: f.err(),
@@ -1546,6 +1674,7 @@ async fn admin_page(
         .collect();
     render(&AdminPage {
         user: &user.0.name,
+        avatar: avatar(&user.0.name),
         admin: true,
         msg: q.flash.msg(),
         err: q.flash.err(),

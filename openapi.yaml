@@ -219,6 +219,46 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Ca' }
 
+  /api/v1/cas/{handle}/reparent:
+    parameters: [{ $ref: '#/components/parameters/Handle' }]
+    post:
+      tags: [cas]
+      summary: Move a CA to a different parent
+      description: >-
+        Re-parents the CA. For `provisioning` parents the certificate is
+        revoked at the previous endpoint first (best-effort); `local`
+        parents issue a new certificate immediately; `manual` parents
+        restart the RFC 8183 exchange. The previous parent is recorded in
+        the exchange metadata.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [parent_kind]
+              properties:
+                parent_kind:
+                  type: string
+                  enum: [local, manual, provisioning]
+                parent_ca_id:
+                  type: integer
+                  description: Required when parent_kind is `local`.
+                service_uri:
+                  type: string
+                  description: RFC 6492 provisioning endpoint.
+                requested_resources:
+                  $ref: '#/components/schemas/Resources'
+      responses:
+        '200':
+          description: Re-parented CA
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ca' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /api/v1/cas/{handle}/cert:
     parameters: [{ $ref: '#/components/parameters/Handle' }]
     get:
@@ -812,6 +852,11 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
     NotFound:
       description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: State conflict (e.g. parent has children, resource overlap)
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }

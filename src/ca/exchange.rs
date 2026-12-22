@@ -30,6 +30,21 @@ use rpki::repository::x509::Validity;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Snapshot of the parent a CA is moving away from (re-parenting).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PrevParent {
+    pub kind: String,
+    #[serde(default)]
+    pub parent_ca_id: Option<i64>,
+    #[serde(default)]
+    pub service_uri: Option<String>,
+    #[serde(default)]
+    pub parent_handle: Option<String>,
+    #[serde(default)]
+    pub cert_serial: Option<String>,
+    pub at: i64,
+}
+
 /// Misc JSON state kept inside `exchange_state.state_json`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ExchangeMeta {
@@ -42,6 +57,9 @@ pub struct ExchangeMeta {
     /// Last error message for UI display.
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Previous parent recorded by a re-parent operation.
+    #[serde(default)]
+    pub prev_parent: Option<PrevParent>,
 }
 
 /// Load the exchange row for a CA (or an empty default).
@@ -70,11 +88,11 @@ pub(crate) fn save_exchange(
     state.storage.put_exchange(ca_id, ex)
 }
 
-fn meta(ex: &crate::storage::ExchangeState) -> ExchangeMeta {
+pub(crate) fn meta(ex: &crate::storage::ExchangeState) -> ExchangeMeta {
     serde_json::from_str(&ex.state_json).unwrap_or_default()
 }
 
-fn set_meta(ex: &mut crate::storage::ExchangeState, m: &ExchangeMeta) -> Result<()> {
+pub(crate) fn set_meta(ex: &mut crate::storage::ExchangeState, m: &ExchangeMeta) -> Result<()> {
     ex.state_json = serde_json::to_string(m)?;
     Ok(())
 }
@@ -142,6 +160,24 @@ pub fn set_service_uri(state: &Arc<AppState>, ca_id: i64, uri: &str) -> Result<(
 pub fn exchange_info(state: &Arc<AppState>, ca_id: i64) -> Result<serde_json::Value> {
     let ex = load_exchange(state, ca_id)?;
     let m = meta(&ex);
+    let prev = m.prev_parent.as_ref().map(|p| {
+        let at = time::OffsetDateTime::from_unix_timestamp(p.at)
+            .ok()
+            .and_then(|t| {
+                t.format(&time::format_description::well_known::Rfc3339)
+                    .ok()
+            })
+            .unwrap_or_else(|| p.at.to_string());
+        format!(
+            "{} (kind {}, at {})",
+            p.parent_handle
+                .clone()
+                .or_else(|| p.parent_ca_id.map(|i| format!("ca#{i}")))
+                .unwrap_or_else(|| "unknown".into()),
+            p.kind,
+            at
+        )
+    });
     Ok(serde_json::json!({
         "has_id_cert": ex.idcert_der.is_some(),
         "child_request_xml": ex.child_request_xml
@@ -152,6 +188,7 @@ pub fn exchange_info(state: &Arc<AppState>, ca_id: i64) -> Result<serde_json::Va
         "parent_handle": m.parent_handle,
         "csr_ready": m.csr_b64.is_some(),
         "last_error": m.last_error,
+        "prev_parent": prev,
     }))
 }
 
@@ -405,7 +442,42 @@ pub async fn provisioning_revoke(
 ) -> Result<Ca> {
     let ca = state.ca_by_id(ca_id)?;
     let (service_uri, parent_pub) = provisioning_endpoint(state, &ca)?;
+    send_revoke(state, &ca, &service_uri, &parent_pub, class_name, user).await?;
+    state.ca_by_id(ca_id)
+}
 
+/// Revoke against an explicit provisioning endpoint — used by re-parenting
+/// to retire the certificate at the *previous* parent before the exchange
+/// state (service URI, parent IdCert) is overwritten.
+pub async fn revoke_at_endpoint(
+    state: &Arc<AppState>,
+    ca: &Ca,
+    service_uri: &str,
+    parent_idcert_der: &[u8],
+    class_name: Option<String>,
+    user: &str,
+) -> Result<()> {
+    let idcert = IdCert::decode(parent_idcert_der)
+        .map_err(|e| Error::crypto(format!("parent id cert decode failed: {e}")))?;
+    send_revoke(
+        state,
+        ca,
+        service_uri,
+        &idcert.public_key().clone(),
+        class_name,
+        user,
+    )
+    .await
+}
+
+async fn send_revoke(
+    state: &Arc<AppState>,
+    ca: &Ca,
+    service_uri: &str,
+    parent_pub: &rpki::crypto::keys::PublicKey,
+    class_name: Option<String>,
+    user: &str,
+) -> Result<()> {
     // The revocation key is the key identifier of our CA public key —
     // the same identifier the parent recorded when issuing our cert.
     let key_id = ca
@@ -415,27 +487,27 @@ pub async fn provisioning_revoke(
     let key = pubkey.key_identifier();
 
     let sender = SenderHandle::new(Arc::from(ca.handle.as_str()));
-    let recipient = recipient_handle(state, ca_id, &ca)?;
+    let recipient = recipient_handle(state, ca.id, ca)?;
     let cname = ResourceClassName::from(class_name.unwrap_or_else(|| "0".into()));
     let req = RevocationRequest::new(cname, key);
     let msg = Message::revoke(sender, recipient, req);
-    let cms = provisioning_cms(state, &ca, msg)?;
+    let cms = provisioning_cms(state, ca, msg)?;
 
-    let resp_bytes = post_cms(state, &service_uri, &cms.to_bytes()).await?;
+    let resp_bytes = post_cms(state, service_uri, &cms.to_bytes()).await?;
     let resp = ProvisioningCms::decode(&resp_bytes)
         .map_err(|e| Error::crypto(format!("bad revoke response: {e}")))?;
-    resp.validate(&parent_pub)
+    resp.validate(parent_pub)
         .map_err(|e| Error::crypto(format!("revoke response validation failed: {e}")))?;
 
     match resp.into_message().into_payload() {
         Payload::RevokeResponse(_) => {
             state.audit(
-                Some(ca_id),
+                Some(ca.id),
                 user,
                 "exchange.revoke",
                 "certificate revocation acknowledged by parent",
             );
-            Ok(state.ca_by_id(ca_id)?)
+            Ok(())
         }
         Payload::ErrorResponse(e) => Err(Error::Conflict(format!(
             "provisioning revoke failed {}: {}",

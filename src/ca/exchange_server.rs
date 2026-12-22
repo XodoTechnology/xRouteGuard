@@ -215,6 +215,7 @@ pub fn issue_request_cert(
     }
     let parent_cert = cert::parse_cert(parent.cert_der.as_ref().unwrap())?;
     res::check_resources_covered(&parent_cert, resources)?;
+    crate::ca::check_allocation_available(state, parent.id, resources, None, Some(request_id))?;
 
     let csr: RpkiCaCsr =
         RpkiCaCsr::decode(csr_der).map_err(|e| Error::BadRequest(format!("bad CSR: {e}")))?;
@@ -486,6 +487,7 @@ fn provisioning_issue(
         return Err(Error::Provisioning(1202));
     }
     let granted_res = res::resource_set_to_resources(&granted);
+    crate::ca::check_allocation_available(state, parent.id, &granted_res, None, Some(req_row.id))?;
 
     let der = issue_cert_for_csr(state, parent, &parent_cert, issue_req.csr(), &granted_res)?;
     let child_cert = cert::parse_cert(&der)?;

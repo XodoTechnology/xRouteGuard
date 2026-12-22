@@ -20,7 +20,11 @@ through a web UI, REST API and Prometheus metrics.
   (`child_request` / `parent_response`) and RFC 6492 provisioning protocol
   (list / issue / revoke): xRouteGuard can run as a child requesting
   certificates *and* as a parent accepting child requests, issuing certs
-  from CSRs and serving provisioning to children
+  from CSRs and serving provisioning to children. Arbitrary-depth
+  hierarchies are supported; parent resource allocations are tracked
+  across local and external children (no over-issuance), parents with
+  children can't be deleted accidentally, and CAs can be re-parented
+  (old provisioning certs are revoked best-effort, cycles rejected)
 - **Publication server** — serves the RPKI repository layout over HTTPS
   (`ca.cer`, `crl.der`, ROAs, ASPAs, child certs, `manifest.xml`) with
   correct content types; RRDP (RFC 8182) snapshot/delta/notification
@@ -153,6 +157,8 @@ GET    /api/v1/cas                       list CAs
 POST   /api/v1/cas                       create CA
 GET    /api/v1/cas/{h}                   CA detail (+ children)
 POST   /api/v1/cas/{h}/bootstrap         self-signed TA bootstrap
+POST   /api/v1/cas/{h}/rebootstrap        re-issue TA cert (new resources)
+POST   /api/v1/cas/{h}/reparent           move CA to a different parent
 POST   /api/v1/cas/{h}/roas              add ROA      DELETE /api/v1/roas/{id}
 GET    /api/v1/cas/{h}/aspas             list ASPAs  POST .../aspas
 DELETE /api/v1/aspas/{id}                delete ASPA

@@ -241,24 +241,12 @@ fn issue_from_local_parent(
     if parent.status != CaStatus::Active || parent.cert_der.is_none() {
         return Err(Error::Conflict("parent CA is not active".into()));
     }
-    // Check requested resources are covered by parent's cert.
+    // Check requested resources are covered by parent's cert and do not
+    // overlap ANY sibling allocation — local children and issued external
+    // (RFC 8183 / RFC 6492) child certs alike.
     let parent_cert = cert::parse_cert(parent.cert_der.as_ref().unwrap())?;
     res::check_resources_covered(&parent_cert, requested)?;
-
-    // Sibling overlap check: requested must not intersect siblings' resources.
-    for sibling in state.storage.list_children(parent_id)? {
-        if sibling.id == ca.id {
-            continue;
-        }
-        if let Some(sres) = &sibling.resources {
-            if res::resources_intersect(requested, sres) {
-                return Err(Error::Conflict(format!(
-                    "requested resources overlap with sibling CA {:?}",
-                    sibling.handle
-                )));
-            }
-        }
-    }
+    check_allocation_available(state, parent_id, requested, Some(ca.id), None)?;
 
     let key_id = ca
         .key_id
@@ -303,6 +291,258 @@ fn issue_from_local_parent(
     Ok(())
 }
 
+/// A resource grant already allocated to a child of a parent CA.
+pub struct ChildGrant {
+    /// Child identifier (local CA handle or exchange `child_handle`).
+    pub owner: String,
+    pub resources: Resources,
+}
+
+/// All resources currently allocated to children of `parent_id` — both
+/// local child CA certificates and issued external (RFC 8183 / RFC 6492)
+/// child certificates. `exclude_ca_id` / `exclude_req_id` skip the entity
+/// currently being (re-)issued so its previous grant doesn't count.
+pub fn child_grants(
+    state: &Arc<AppState>,
+    parent_id: i64,
+    exclude_ca_id: Option<i64>,
+    exclude_req_id: Option<i64>,
+) -> Result<Vec<ChildGrant>> {
+    let mut out = Vec::new();
+    for child in state.storage.list_children(parent_id)? {
+        if Some(child.id) == exclude_ca_id {
+            continue;
+        }
+        if let Some(r) = &child.resources {
+            if !r.is_empty() {
+                out.push(ChildGrant {
+                    owner: child.handle.clone(),
+                    resources: r.clone(),
+                });
+            }
+        }
+    }
+    for req in state.storage.list_issued_child_certs(parent_id)? {
+        if Some(req.id) == exclude_req_id {
+            continue;
+        }
+        if let Some(s) = &req.requested_resources {
+            if let Ok(r) = serde_json::from_str::<Resources>(s) {
+                if !r.is_empty() {
+                    out.push(ChildGrant {
+                        owner: req.child_handle.clone(),
+                        resources: r,
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Ensure `grant` does not overlap resources already allocated to any
+/// other child of `parent_id`. Runs after the parent-cert coverage check.
+pub fn check_allocation_available(
+    state: &Arc<AppState>,
+    parent_id: i64,
+    grant: &Resources,
+    exclude_ca_id: Option<i64>,
+    exclude_req_id: Option<i64>,
+) -> Result<()> {
+    for g in child_grants(state, parent_id, exclude_ca_id, exclude_req_id)? {
+        if res::resources_intersect(grant, &g.resources) {
+            return Err(Error::Conflict(format!(
+                "requested resources overlap allocation of child {:?}",
+                g.owner
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Specification for moving a CA to a different parent.
+#[derive(Clone, Debug)]
+pub struct ReparentSpec {
+    pub parent_kind: ParentKind,
+    /// Required when `parent_kind` is `Local`.
+    pub parent_ca_id: Option<i64>,
+    /// New RFC 6492 provisioning service URI.
+    pub service_uri: Option<String>,
+    /// Resource request for immediate local issuance; falls back to the
+    /// CA's existing requested/allocated resources.
+    pub requested: Option<Resources>,
+}
+
+/// Whether following `start_id`'s local-parent chain reaches `ca_id` —
+/// guards against parent cycles (A→B→A).
+fn reaches_ca(state: &Arc<AppState>, start_id: i64, ca_id: i64) -> Result<bool> {
+    let mut cur = Some(start_id);
+    for _ in 0..64 {
+        let Some(id) = cur else { return Ok(false) };
+        if id == ca_id {
+            return Ok(true);
+        }
+        let c = state
+            .storage
+            .get_ca(id)?
+            .ok_or_else(|| Error::NotFound(format!("parent CA id {id} not found")))?;
+        cur = (c.parent_kind == Some(ParentKind::Local))
+            .then_some(c.parent_ca_id)
+            .flatten();
+    }
+    // Absurdly deep chain — treat as a cycle to be safe.
+    Ok(true)
+}
+
+/// Move a CA to a new parent: optionally revokes the certificate at the
+/// previous provisioning endpoint, records the old parent in exchange
+/// metadata, then starts the exchange (or issues immediately for local
+/// parents). For manual parents the user completes the RFC 8183 flow
+/// out-of-band as usual.
+pub async fn reparent_ca(
+    state: &Arc<AppState>,
+    ca_id: i64,
+    spec: &ReparentSpec,
+    user: &str,
+) -> Result<Ca> {
+    let mut ca = state.ca_by_id(ca_id)?;
+    if ca.parent_kind == Some(ParentKind::SelfSigned) {
+        return Err(Error::BadRequest(
+            "cannot re-parent a self-signed trust anchor".into(),
+        ));
+    }
+    if spec.parent_kind == ParentKind::SelfSigned {
+        return Err(Error::BadRequest(
+            "use re-bootstrap to convert a CA into a trust anchor".into(),
+        ));
+    }
+
+    // Validate + cycle-check a local parent.
+    if spec.parent_kind == ParentKind::Local {
+        let pid = spec
+            .parent_ca_id
+            .ok_or_else(|| Error::BadRequest("parent_ca_id required for local parent".into()))?;
+        if pid == ca_id {
+            return Err(Error::BadRequest("a CA cannot be its own parent".into()));
+        }
+        let parent = state.ca_by_id(pid)?;
+        if parent.status != CaStatus::Active || parent.cert_der.is_none() {
+            return Err(Error::Conflict("parent CA is not active".into()));
+        }
+        if reaches_ca(state, pid, ca_id)? {
+            return Err(Error::BadRequest(
+                "re-parenting would create a CA hierarchy cycle".into(),
+            ));
+        }
+    }
+
+    // Snapshot the old parent + exchange endpoint before overwriting.
+    let old_ex = exchange::load_exchange(state, ca_id)?;
+    let old_kind = ca.parent_kind.map(|k| k.as_str().to_string());
+    let old_meta = exchange::meta(&old_ex);
+    let cert_serial = ca
+        .cert_der
+        .as_deref()
+        .and_then(|d| cert::parse_cert(d).ok())
+        .map(|c| cert::cert_serial_hex(&c));
+
+    // Best-effort: revoke our cert at the previous provisioning parent.
+    let mut revoke_note = String::new();
+    let revoke_target = if ca.parent_kind == Some(ParentKind::Provisioning) && ca.cert_der.is_some()
+    {
+        old_ex
+            .service_uri
+            .clone()
+            .zip(old_ex.parent_idcert_der.clone())
+    } else {
+        None
+    };
+    if let Some((uri, idcert)) = revoke_target {
+        match exchange::revoke_at_endpoint(state, &ca, &uri, &idcert, None, user).await {
+            Ok(()) => revoke_note = "old cert revoked at previous parent".into(),
+            Err(e) => {
+                revoke_note = format!("old-cert revoke failed: {e}");
+                state.audit(
+                    Some(ca_id),
+                    user,
+                    "exchange.revoke",
+                    &format!("re-parent revoke failed: {e}"),
+                );
+            }
+        }
+    } else if ca.parent_kind == Some(ParentKind::Local) && ca.cert_der.is_some() {
+        revoke_note = "previous local parent cert left to expire (revoke unsupported)".into();
+    }
+
+    // Record where we came from.
+    let mut new_ex = old_ex.clone();
+    let mut m = exchange::meta(&new_ex);
+    m.prev_parent = Some(exchange::PrevParent {
+        kind: old_kind.clone().unwrap_or_else(|| "none".into()),
+        parent_ca_id: ca.parent_ca_id,
+        service_uri: old_ex.service_uri.clone(),
+        parent_handle: old_meta.parent_handle.clone(),
+        cert_serial,
+        at: now(),
+    });
+    m.parent_handle = None;
+    m.csr_b64 = None;
+    m.last_error = None;
+    exchange::set_meta(&mut new_ex, &m)?;
+    if let Some(uri) = &spec.service_uri {
+        new_ex.service_uri = Some(uri.clone());
+    }
+    exchange::save_exchange(state, ca_id, &new_ex)?;
+
+    // Apply the new parent configuration.
+    ca.parent_kind = Some(spec.parent_kind);
+    ca.parent_ca_id = if spec.parent_kind == ParentKind::Local {
+        spec.parent_ca_id
+    } else {
+        None
+    };
+    ca.updated_at = now();
+    state.storage.update_ca(&ca)?;
+
+    // Kick off issuance: local parents sign immediately; manual and
+    // provisioning parents go through the exchange flow.
+    match spec.parent_kind {
+        ParentKind::Local => {
+            let requested = spec
+                .requested
+                .clone()
+                .or_else(|| ca.requested_resources.clone())
+                .or_else(|| ca.resources.clone())
+                .ok_or_else(|| {
+                    Error::BadRequest("requested resources required for local re-parent".into())
+                })?;
+            issue_from_local_parent(state, &mut ca, &requested)?;
+        }
+        ParentKind::Manual | ParentKind::Provisioning => {
+            ca.status = CaStatus::PendingParent;
+            exchange::initiate_exchange(state, &mut ca)?;
+        }
+        ParentKind::SelfSigned => unreachable!(),
+    }
+    state.storage.update_ca(&ca)?;
+    state.mark_dirty(ca_id);
+    state.audit(
+        Some(ca_id),
+        user,
+        "ca.reparent",
+        &format!(
+            "re-parented from {:?} to {:?}; {revoke_note}",
+            old_kind, spec.parent_kind
+        ),
+    );
+    state.notify(
+        "ca.reparent",
+        Some(ca_id),
+        serde_json::json!({"handle": ca.handle, "kind": spec.parent_kind.as_str()}),
+    );
+    Ok(ca)
+}
+
 /// Suspend or resume a CA.
 pub fn set_status(state: &Arc<AppState>, ca_id: i64, status: CaStatus, user: &str) -> Result<Ca> {
     let mut ca = state.ca_by_id(ca_id)?;
@@ -320,9 +560,31 @@ pub fn set_status(state: &Arc<AppState>, ca_id: i64, status: CaStatus, user: &st
     Ok(ca)
 }
 
-/// Delete a CA and its data.
+/// Delete a CA and its data. Refuses while the CA still has children or
+/// outstanding child-certificate requests — delete/revoke those first so
+/// no child is left pointing at a missing parent.
 pub fn delete_ca(state: &Arc<AppState>, ca_id: i64, user: &str) -> Result<()> {
     let ca = state.ca_by_id(ca_id)?;
+    let children = state.storage.list_children(ca_id)?;
+    if !children.is_empty() {
+        return Err(Error::Conflict(format!(
+            "cannot delete CA {:?}: it has {} child CA(s); delete or re-parent them first",
+            ca.handle,
+            children.len()
+        )));
+    }
+    let outstanding = state
+        .storage
+        .list_exchange_requests(ca_id, None)?
+        .into_iter()
+        .filter(|r| matches!(r.status.as_str(), "pending" | "approved" | "issued"))
+        .count();
+    if outstanding > 0 {
+        return Err(Error::Conflict(format!(
+            "cannot delete CA {:?}: {outstanding} child certificate request(s) are still active; revoke or reject them first",
+            ca.handle
+        )));
+    }
     // Withdraw its VRPs before the cascade removes the rows.
     crate::rtr::set_ca_vrps(state, ca_id, false);
     state.storage.delete_ca(ca_id)?;

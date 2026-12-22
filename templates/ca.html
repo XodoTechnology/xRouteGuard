@@ -40,7 +40,7 @@
     <h2 style="margin-top:16px">Parent</h2>
     <div class="kv">
       <span class="k">Kind</span><span class="v"><span class="badge b-{{ ca.parent_kind }}">{{ ca.parent_kind }}</span></span>
-      {% if ca.parent_ca_id.len() > 0 %}<span class="k">Parent CA</span><span class="v"><code>{{ ca.parent_ca_id }}</code></span>{% endif %}
+      {% if ca.parent_handle.len() > 0 %}<span class="k">Parent CA</span><span class="v"><a href="/ui/cas/{{ ca.parent_handle }}"><code>{{ ca.parent_handle }}</code></a></span>{% endif %}
     </div>
   </div>
   <div class="card">
@@ -78,11 +78,12 @@
         <button class="copybtn" onclick="xrgCopy(this, '{{ ca.notify_uri }}')">copy</button></span>
       {% endif %}
     </div>
-    <h2 style="margin-top:16px">Children</h2>
+    <h2 style="margin-top:16px">Children ({{ children.len() }})</h2>
     {% if children.is_empty() %}<div class="muted">None.</div>{% endif %}
     {% for ch in children %}
       <div class="small"><a href="/ui/cas/{{ ch.handle }}"><code>{{ ch.handle }}</code></a>
-        <span class="badge b-{{ ch.status }}">{{ ch.status }}</span></div>
+        <span class="badge b-{{ ch.status }}">{{ ch.status }}</span>
+        {% if ch.resources.len() > 0 %}<span class="muted">{{ ch.resources }}</span>{% endif %}</div>
     {% endfor %}
     <h2 style="margin-top:16px">Actions</h2>
     <div class="row">
@@ -200,6 +201,7 @@
 {% if ex.last_error.len() > 0 %}<div class="msg msg-err" style="margin-top:10px">{{ ex.last_error }}</div>{% endif %}
 {% if ex.service_uri.len() > 0 %}<div class="small" style="margin-top:8px"><span class="muted">service uri:</span> <code>{{ ex.service_uri }}</code></div>{% endif %}
 {% if ex.parent_handle.len() > 0 %}<div class="small" style="margin-top:4px"><span class="muted">parent handle:</span> <code>{{ ex.parent_handle }}</code></div>{% endif %}
+{% if ex.prev_parent.len() > 0 %}<div class="small" style="margin-top:4px"><span class="muted">previous parent:</span> <code>{{ ex.prev_parent }}</code></div>{% endif %}
 </div>
 
 {% if ca.parent_kind == "self_signed" %}
@@ -229,6 +231,32 @@
   &nbsp;<a class="btn ghost sm" href="/ui/cas/{{ ca.handle }}/exchange/child-request">Download child_request.xml</a>
   &nbsp;<a class="btn ghost sm" href="/ui/cas/{{ ca.handle }}/exchange/csr">Download CSR</a>
 {% endif %}
+</div>
+
+<div class="card">
+<h2>Change parent</h2>
+<p class="muted small">Move this CA under a different parent. For provisioning parents the certificate is revoked at the old endpoint first (best-effort); local parents issue a new certificate immediately; manual parents restart the RFC 8183 exchange.</p>
+<form method="post" action="/ui/cas/{{ ca.handle }}/reparent">
+  <div class="formgrid">
+    <div class="field"><label>New parent kind</label>
+      <select name="parent_kind">
+        <option value="local">local (CA on this instance)</option>
+        <option value="provisioning">provisioning (RFC 6492)</option>
+        <option value="manual">manual (RFC 8183)</option>
+      </select></div>
+    <div class="field"><label>Parent CA (local only)</label>
+      <select name="parent_ca_id">
+        <option value="">—</option>
+        {% for c in cas_options %}<option value="{{ c.id }}">{{ c.handle }} — {{ c.name }}</option>{% endfor %}
+      </select></div>
+    <div class="field"><label>Provisioning service URI</label>
+      <input name="service_uri" type="text" placeholder="https://parent.example/rpki/provisioning" value="{{ ex.service_uri }}"></div>
+    <div class="field"><label>AS resources (optional, local)</label><input name="asn" type="text" placeholder="64500"></div>
+    <div class="field"><label>IPv4 (optional)</label><input name="ipv4" type="text" placeholder="10.0.0.0/8"></div>
+    <div class="field"><label>IPv6 (optional)</label><input name="ipv6" type="text" placeholder="2001:db8::/32"></div>
+  </div>
+  <div style="margin-top:12px"><button type="submit" class="sm">Re-parent CA</button></div>
+</form>
 </div>
 
 {% if ca.parent_kind == "provisioning" %}
