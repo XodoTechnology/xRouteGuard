@@ -304,6 +304,10 @@ pub fn import_cert(state: &Arc<AppState>, ca_id: i64, cert_der: Vec<u8>, user: &
         ));
     }
     let now_ts = crate::model::now();
+    let not_before: chrono::DateTime<chrono::Utc> = cert.validity().not_before().into();
+    if not_before.timestamp() > now_ts {
+        return Err(Error::BadRequest("certificate is not yet valid".into()));
+    }
     let not_after: chrono::DateTime<chrono::Utc> = cert.validity().not_after().into();
     if not_after.timestamp() < now_ts {
         return Err(Error::BadRequest("certificate is already expired".into()));

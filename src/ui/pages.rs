@@ -1080,7 +1080,7 @@ async fn ca_page(
                 .as_str()
                 .to_string(),
             // Most recent event for this prefix was a withdrawal.
-            withdrawn: a.last_withdrawn > a.last_seen,
+            withdrawn: a.last_withdrawn > 0 && a.last_withdrawn >= a.last_seen,
         })
         .collect();
 

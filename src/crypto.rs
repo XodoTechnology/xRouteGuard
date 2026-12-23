@@ -344,12 +344,21 @@ fn run_command(program: &str, op: &str, key_ref: &str, stdin_data: &[u8]) -> Res
         .spawn()
         .map_err(|e| Error::crypto(format!("signer command spawn failed: {e}")))?;
 
-    if !stdin_data.is_empty() {
-        if let Some(mut stdin) = child.stdin.take() {
-            // Signing payloads are small (KBs); a blocking write is fine.
-            let _ = stdin.write_all(stdin_data);
-        }
-    }
+    // Write stdin on a separate thread: a payload larger than the OS pipe
+    // buffer would otherwise block `write_all` forever while the child is
+    // still starting up, and the timeout below would never get to run.
+    let stdin_handle = child.stdin.take();
+    let writer = if stdin_data.is_empty() {
+        None
+    } else {
+        let data = stdin_data.to_vec();
+        Some(std::thread::spawn(move || {
+            if let Some(mut stdin) = stdin_handle {
+                let _ = stdin.write_all(&data);
+                // Dropping stdin here signals EOF to the child.
+            }
+        }))
+    };
 
     // Wait with timeout: poll try_wait in a loop.
     let start = Instant::now();
@@ -372,6 +381,12 @@ fn run_command(program: &str, op: &str, key_ref: &str, stdin_data: &[u8]) -> Res
             }
         }
     };
+
+    // Reap the writer thread (it exits once the child closes stdin or
+    // finishes reading); don't let a stuck writer wedge the timeout path.
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
 
     let mut stdout = Vec::new();
     let mut stderr = String::new();

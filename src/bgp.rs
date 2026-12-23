@@ -493,7 +493,9 @@ async fn alert_sweep(state: Arc<AppState>) {
             };
             for a in &anns {
                 // Don't alert on routes that were subsequently withdrawn.
-                if a.last_withdrawn > a.last_seen {
+                // `>=` (not `>`) also covers announce+withdraw within the
+                // same second — matches security::report's withdrawn().
+                if a.last_withdrawn > 0 && a.last_withdrawn >= a.last_seen {
                     continue;
                 }
                 // ---- ASPA path check ----
