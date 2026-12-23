@@ -55,6 +55,17 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   });
 
+  // Confirm dialogs: <form data-confirm="Are you sure?"> — delegated so no
+  // inline onsubmit handlers are needed (CSP).
+  document.addEventListener('submit', function (e) {
+    var f = e.target;
+    var msg = f.getAttribute && f.getAttribute('data-confirm');
+    if (msg && !window.confirm(msg)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+
   var rail = document.getElementById('rail');
   var collapse = document.getElementById('railcollapse');
   if (rail && collapse) {

@@ -1,7 +1,14 @@
 # xRouteGuard — RPKI CA + publication server.
 #   docker compose up -d
 # First start generates an admin password (see `docker compose logs xrouteguard`)
-# or set XR_ADMIN_PASSWORD below.
+# or set XR_ADMIN_PASSWORD below / pass --admin-password to install.sh.
+#
+# Managing credentials after install:
+#   - UI:   account icon (top-right) for your own password; Admin → Users →
+#           'Reset pw' for anyone else (admin only)
+#   - CLI:  docker compose exec xrouteguard xrouteguard set-password admin --password 'newpw'
+#           (also works: create-admin for additional admins, --password or
+#           XR_ADMIN_PASSWORD env, or no args for a generated one)
 services:
   xrouteguard:
     image: ghcr.io/xodotechnology/xrouteguard:latest
@@ -12,7 +19,14 @@ services:
       - "9657:9657"   # Prometheus metrics
     environment:
       XR_DATA_DIR: /home/xrouteguard/data
+      # First-run admin password (only used when the DB has no users yet —
+      # ignored afterwards; change passwords via UI/CLI instead).
+      # Plain env (visible in `docker inspect`):
       # XR_ADMIN_PASSWORD: change-me-please
+      # Docker/K8s secrets convention — file-mounted secret, preferred:
+      # XR_ADMIN_PASSWORD_FILE: /run/secrets/xrg_admin_password
+      #   and add:  secrets: [xrg_admin_password]  + top-level
+      #   secrets: xrg_admin_password: {file: ./admin_password.txt}
       # XR_REPO_HTTPS_BASE: https://rpki.example.com/rpki
       # XR_REPO_RSYNC_BASE: rsync://rpki.example.com/rpki
       # XR_TLS_CERT: /certs/fullchain.pem      # enable built-in TLS
@@ -21,9 +35,13 @@ services:
     volumes:
       - xrouteguard-data:/home/xrouteguard/data
       # - ./certs:/certs:ro
+      # - ./admin_password.txt:/run/secrets/xrg_admin_password:ro
     # Optional: publish the repository through a TLS-terminating proxy
     # (Caddy/nginx) — recommended for production since RPKI objects embed
     # https:// notify URIs.
+# secrets:
+#   xrg_admin_password:
+#     file: ./admin_password.txt
 
 volumes:
   xrouteguard-data:

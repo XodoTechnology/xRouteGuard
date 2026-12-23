@@ -317,6 +317,7 @@ async fn app_js() -> impl IntoResponse {
 #[template(path = "login.html")]
 struct LoginPage {
     err: String,
+    msg: String,
     version: String,
 }
 
@@ -417,6 +418,19 @@ struct HelpPage<'a> {
     msg: String,
     err: String,
     version: String,
+}
+
+#[derive(Template)]
+#[template(path = "account.html")]
+struct AccountPage<'a> {
+    user: &'a str,
+    avatar: String,
+    admin: bool,
+    msg: String,
+    err: String,
+    version: String,
+    username: &'a str,
+    role: &'a str,
 }
 
 #[derive(Template)]
@@ -677,10 +691,16 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/ui/aspas/{id}/delete", post(delete_aspa_form))
         .route("/ui/audit", get(audit_page))
         .route("/ui/security", get(security_page))
+        .route("/ui/account", get(account_page))
+        .route("/ui/account/password", post(change_own_password_form))
         .route("/ui/admin", get(admin_page))
         .route("/ui/help", get(help_page))
         .route("/ui/admin/users", post(create_user_form))
         .route("/ui/admin/users/{id}/delete", post(delete_user_form))
+        .route(
+            "/ui/admin/users/{id}/password",
+            post(admin_reset_password_form),
+        )
         .route("/ui/admin/tokens", post(create_token_form))
         .route("/ui/admin/tokens/{id}/revoke", post(revoke_token_form))
         .route("/ui/admin/backups/run", post(run_backup_form))
@@ -704,6 +724,7 @@ pub fn router() -> Router<Arc<AppState>> {
 async fn login_page(Query(f): Query<Flash>) -> Html<String> {
     render(&LoginPage {
         err: f.err(),
+        msg: f.msg(),
         version: crate::version::display(),
     })
 }
@@ -2157,6 +2178,101 @@ async fn create_user_form(
     }
 }
 
+// ================= account =================
+
+async fn account_page(
+    State(_state): State<Arc<AppState>>,
+    user: UiUser,
+    Query(q): Query<AdminQuery>,
+) -> Response {
+    render(&AccountPage {
+        user: &user.0.name,
+        avatar: avatar(&user.0.name),
+        admin: user.0.is_admin(),
+        msg: q.flash.msg(),
+        err: q.flash.err(),
+        version: crate::version::display(),
+        username: &user.0.name,
+        role: &user.0.role,
+    })
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct PasswordForm {
+    current_password: String,
+    new_password: String,
+    confirm_password: String,
+}
+
+/// Self-service password change — always requires the current password,
+/// and invalidates the user's other sessions on success.
+async fn change_own_password_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Form(form): Form<PasswordForm>,
+) -> Response {
+    let back = "/ui/account";
+    if user.0.via_token || form.new_password != form.confirm_password {
+        return redir_err(back, "passwords do not match").into_response();
+    }
+    if form.new_password.len() < 8 {
+        return redir_err(back, "new password must be ≥ 8 chars").into_response();
+    }
+    let me = match state.storage.get_user_by_name(&user.0.name) {
+        Ok(Some(u)) => u,
+        _ => return redir_err(back, "unknown user").into_response(),
+    };
+    if !auth::verify_password(&form.current_password, &me.password_hash) {
+        return redir_err(back, "current password incorrect").into_response();
+    }
+    let hash = auth::hash_password(&form.new_password);
+    let _ = state.storage.update_user_password(me.id, &hash);
+    state.audit(None, &user.0.name, "user.password", "self-service change");
+    // Sessions were just invalidated — including this one. Send the user
+    // back to login with a notice instead of a broken redirect.
+    Redirect::to(&format!(
+        "/ui/login?msg={}",
+        enc("password changed — please log in again")
+    ))
+    .into_response()
+}
+
+/// Admin resets another user's password (no current password needed).
+async fn admin_reset_password_form(
+    State(state): State<Arc<AppState>>,
+    user: UiUser,
+    Path(id): Path<i64>,
+    Form(form): Form<AdminPasswordForm>,
+) -> Response {
+    let back = "/ui/admin";
+    if !require_admin(&user) {
+        return redir_err(back, "admin required").into_response();
+    }
+    if form.new_password.len() < 8 {
+        return redir_err(back, "new password must be ≥ 8 chars").into_response();
+    }
+    let hash = auth::hash_password(&form.new_password);
+    match state.storage.update_user_password(id, &hash) {
+        Ok(true) => {
+            state.audit(
+                None,
+                &user.0.name,
+                "user.password",
+                &format!("admin reset id={id}"),
+            );
+            redir_msg(back, "password reset").into_response()
+        }
+        Ok(false) => redir_err(back, "user not found").into_response(),
+        Err(e) => redir_err(back, &e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct AdminPasswordForm {
+    new_password: String,
+}
+
 async fn delete_user_form(
     State(state): State<Arc<AppState>>,
     user: UiUser,
@@ -2186,6 +2302,7 @@ async fn delete_user_form(
 #[derive(Deserialize)]
 struct TokenForm {
     name: String,
+    role: Option<String>,
 }
 
 async fn create_token_form(
@@ -2197,9 +2314,13 @@ async fn create_token_form(
     if !require_admin(&user) {
         return redir_err(back, "admin required").into_response();
     }
+    let role = form.role.unwrap_or_else(|| "admin".into());
+    if !matches!(role.as_str(), "admin" | "user") {
+        return redir_err(back, "role must be admin or user").into_response();
+    }
     let token = auth::new_token("xrg");
     let hash = auth::token_hash(&token);
-    match state.storage.insert_token(form.name.trim(), &hash, "admin") {
+    match state.storage.insert_token(form.name.trim(), &hash, &role) {
         Ok(_) => {
             state.audit(None, &user.0.name, "token.create", form.name.trim());
             // Token shown once via redirect.

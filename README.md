@@ -132,10 +132,18 @@ Or `docker compose up -d` with the included `docker-compose.yml`, or
 
 ```
 xrouteguard serve                 # run the daemon (default)
-xrouteguard create-admin          # create/reset an admin user
+xrouteguard create-admin          # create an admin user
+xrouteguard set-password <user>   # reset a password (sessions invalidated)
 xrouteguard backup                # run one backup cycle now
 xrouteguard restore <file> [--passphrase ...]
+xrouteguard config-export [--out f.json]   # export CAs/ROAs/ASPAs as JSON
+xrouteguard config-apply <file>             # apply a config document (GitOps)
 ```
+
+Passwords: first run reads `XR_ADMIN_PASSWORD` or `XR_ADMIN_PASSWORD_FILE`
+(Docker/K8s secret file convention); afterwards change them in the UI
+(account icon → self, Admin → Users → Reset pw → anyone) or via
+`set-password`.
 
 ## Configuration
 

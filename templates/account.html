@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Account — xRouteGuard{% endblock %}
+{% block content %}
+<h1>Account</h1>
+
+<div class="card" style="max-width:520px">
+  <p class="muted small">Signed in as <strong>{{ username }}</strong> ({{ role }}).</p>
+  <h2 style="margin-top:0">Change password</h2>
+  <form method="post" action="/ui/account/password" class="col">
+    <label>Current password
+      <input type="password" name="current_password" required autocomplete="current-password">
+    </label>
+    <label>New password (≥8 chars)
+      <input type="password" name="new_password" required minlength="8" autocomplete="new-password">
+    </label>
+    <label>Confirm new password
+      <input type="password" name="confirm_password" required minlength="8" autocomplete="new-password">
+    </label>
+    <div><button type="submit">Change password</button></div>
+    <p class="muted small">Changing your password signs out all other sessions.</p>
+  </form>
+</div>
+{% endblock %}

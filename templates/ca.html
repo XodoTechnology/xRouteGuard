@@ -102,7 +102,7 @@
       {% endif %}
       {% if admin %}
       <form class="inline" method="post" action="/ui/cas/{{ ca.handle }}/delete"
-            onsubmit="return confirm('Delete CA {{ ca.handle }} and all its data?')">
+            data-confirm="Delete CA {{ ca.handle }} and all its data?">
         <button class="sm danger">Delete</button>
       </form>
       {% endif %}
@@ -150,7 +150,7 @@
   <td class="muted small">{{ r.comment }}</td>
   <td class="muted small">{{ r.created }}</td>
   <td><form class="inline" method="post" action="/ui/roas/{{ r.id }}/delete"
-        onsubmit="return confirm('Delete ROA {{ r.id }}?')"><button class="sm danger">Delete</button></form></td>
+        data-confirm="Delete ROA {{ r.id }}?"><button class="sm danger">Delete</button></form></td>
 </tr>
 {% else %}
 <tr><td colspan="6" class="muted">No ROAs.</td></tr>
@@ -184,7 +184,7 @@
   <td class="muted small">{{ a.comment }}</td>
   <td class="muted small">{{ a.created }}</td>
   <td><form class="inline" method="post" action="/ui/aspas/{{ a.id }}/delete"
-        onsubmit="return confirm('Delete ASPA {{ a.id }}?')"><button class="sm danger">Delete</button></form></td>
+        data-confirm="Delete ASPA {{ a.id }}?"><button class="sm danger">Delete</button></form></td>
 </tr>
 {% else %}
 <tr><td colspan="6" class="muted">No ASPAs.</td></tr>

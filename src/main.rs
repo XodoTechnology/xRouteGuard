@@ -44,6 +44,16 @@ enum Cmd {
         #[arg(long)]
         password: Option<String>,
     },
+    /// Set/reset a user's password (break-glass / docker exec helper).
+    /// Invalidates the user's existing sessions.
+    SetPassword {
+        /// Username to update.
+        username: String,
+        /// New password. If omitted, XR_ADMIN_PASSWORD is used, then a
+        /// random one is generated and printed.
+        #[arg(long)]
+        password: Option<String>,
+    },
     /// Print version and build metadata.
     Version,
     /// Export the declarative config document (CAs, ROAs, ASPAs) as JSON.
@@ -94,19 +104,40 @@ async fn main() -> anyhow::Result<()> {
             if storage.get_user_by_name(&username)?.is_some() {
                 anyhow::bail!("user {username:?} already exists");
             }
-            let password = password
-                .or_else(|| std::env::var("XR_ADMIN_PASSWORD").ok())
-                .unwrap_or_else(|| {
-                    let mut b = [0u8; 12];
-                    aws_lc_rs::rand::SystemRandom::new()
-                        .fill(&mut b)
-                        .expect("rng");
-                    hex::encode(b)
-                });
+            let password = password.or_else(admin_password_env).unwrap_or_else(|| {
+                let mut b = [0u8; 12];
+                aws_lc_rs::rand::SystemRandom::new()
+                    .fill(&mut b)
+                    .expect("rng");
+                hex::encode(b)
+            });
             let hash = xrouteguard::api::auth::hash_password(&password);
             storage.insert_user(&username, &hash, "admin")?;
             println!("created admin user {username:?}");
-            if std::env::var("XR_ADMIN_PASSWORD").is_err() && password.len() == 24 {
+            if admin_password_env().is_none() && password.len() == 24 {
+                println!("generated password: {password}");
+            }
+            Ok(())
+        }
+        Cmd::SetPassword { username, password } => {
+            let storage = Arc::new(Storage::open(&config.db_path())?);
+            let user = storage
+                .get_user_by_name(&username)?
+                .ok_or_else(|| anyhow::anyhow!("user {username:?} not found"))?;
+            let password = password.or_else(admin_password_env).unwrap_or_else(|| {
+                let mut b = [0u8; 12];
+                aws_lc_rs::rand::SystemRandom::new()
+                    .fill(&mut b)
+                    .expect("rng");
+                hex::encode(b)
+            });
+            if password.len() < 8 {
+                anyhow::bail!("password must be at least 8 characters");
+            }
+            let hash = xrouteguard::api::auth::hash_password(&password);
+            storage.update_user_password(user.id, &hash)?;
+            println!("password updated for {username:?} (sessions invalidated)");
+            if admin_password_env().is_none() && password.len() == 24 {
                 println!("generated password: {password}");
             }
             Ok(())
@@ -163,12 +194,31 @@ async fn init_state(config: Arc<Config>) -> anyhow::Result<Arc<AppState>> {
     Ok(state)
 }
 
+/// Resolve the admin password from the environment. Supports the Docker /
+/// Kubernetes secrets convention `XR_ADMIN_PASSWORD_FILE` (path to a file
+/// containing the password) in addition to plain `XR_ADMIN_PASSWORD`.
+fn admin_password_env() -> Option<String> {
+    if let Ok(path) = std::env::var("XR_ADMIN_PASSWORD_FILE") {
+        if let Ok(pw) = std::fs::read_to_string(&path) {
+            let pw = pw.trim().to_string();
+            if !pw.is_empty() {
+                return Some(pw);
+            }
+        }
+        tracing::warn!("XR_ADMIN_PASSWORD_FILE={path} unreadable or empty — ignoring");
+    }
+    std::env::var("XR_ADMIN_PASSWORD")
+        .ok()
+        .filter(|p| !p.is_empty())
+}
+
 /// First-run: create the `admin` user if the users table is empty.
 async fn bootstrap_admin(storage: &Arc<Storage>, _config: &Config) -> anyhow::Result<()> {
     if !storage.list_users()?.is_empty() {
         return Ok(());
     }
-    let password = std::env::var("XR_ADMIN_PASSWORD").ok().unwrap_or_else(|| {
+    let from_file = std::env::var("XR_ADMIN_PASSWORD_FILE").is_ok();
+    let password = admin_password_env().unwrap_or_else(|| {
         let mut b = [0u8; 12];
         aws_lc_rs::rand::SystemRandom::new()
             .fill(&mut b)
@@ -177,8 +227,8 @@ async fn bootstrap_admin(storage: &Arc<Storage>, _config: &Config) -> anyhow::Re
     });
     let hash = xrouteguard::api::auth::hash_password(&password);
     storage.insert_user("admin", &hash, "admin")?;
-    if std::env::var("XR_ADMIN_PASSWORD").is_ok() {
-        tracing::info!("created initial admin user (password from XR_ADMIN_PASSWORD)");
+    if from_file || std::env::var("XR_ADMIN_PASSWORD").is_ok() {
+        tracing::info!("created initial admin user (password from environment)");
     } else {
         tracing::warn!("created initial admin user 'admin'");
         tracing::warn!("generated password: {password}");

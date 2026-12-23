@@ -836,6 +836,32 @@ paths:
         '200': { description: Deleted }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /api/v1/users/{id}/password:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [admin]
+      summary: Change a user's password
+      description: >-
+        Self-service changes require `current_password` (even for admins —
+        prevents a hijacked session from locking the owner out). Admins may
+        reset other users without it. Token auth is rejected; all of the
+        user's sessions are invalidated on success.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 8 }
+      responses:
+        '200': { description: Password changed }
+        '401': { description: Current password incorrect or not logged in }
+        '403': { description: Admin required (changing another user) }
+        '404': { description: User not found }
+
   /api/v1/tokens:
     get:
       tags: [admin]

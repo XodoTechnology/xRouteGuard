@@ -4,6 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/XodoTechnology/xRouteGuard/main/install.sh | sudo bash
 #   ./install.sh --build          # build from a local checkout instead
 #   ./install.sh --version 0.2.0  # pin a release
+#   XR_ADMIN_PASSWORD=secret ./install.sh   # preset the first-run admin password
 #
 # Installs the binary to /usr/local/bin, writes /etc/xrouteguard/xrouteguard.toml,
 # and (with --service) installs + starts a systemd unit.
@@ -18,6 +19,7 @@ VERSION="latest"
 BUILD_FROM_SOURCE=0
 WITH_SERVICE=1
 NO_START=0
+ADMIN_PASSWORD="${XR_ADMIN_PASSWORD:-}"
 
 usage() { sed -n '2,12p' "$0"; exit "${1:-0}"; }
 
@@ -29,6 +31,7 @@ while [ $# -gt 0 ]; do
     --data-dir) DATA_DIR="$2"; shift 2 ;;
     --no-service) WITH_SERVICE=0; shift ;;
     --no-start) NO_START=1; shift ;;
+    --admin-password) ADMIN_PASSWORD="$2"; shift 2 ;;
     -h|--help) usage 0 ;;
     *) echo "unknown flag: $1" >&2; usage 1 ;;
   esac
@@ -77,6 +80,20 @@ id -u xrouteguard >/dev/null 2>&1 || useradd --system --home "$DATA_DIR" --shell
 mkdir -p "$ETC_DIR" "$DATA_DIR" "$DATA_DIR/repo" "$DATA_DIR/tmp"
 chown -R xrouteguard:xrouteguard "$DATA_DIR"
 
+# Optional environment file for first-run secrets (admin password, webhook,
+# S3 keys...). Only consulted on the very first start when the users table is
+# empty, but kept for later XR_* overrides. Root:xrouteguard, 0640 — never
+# world-readable like a unit file would be.
+ENV_FILE="$ETC_DIR/env"
+if [ -n "$ADMIN_PASSWORD" ]; then
+  umask 027
+  printf 'XR_ADMIN_PASSWORD=%s\n' "$ADMIN_PASSWORD" > "$ENV_FILE"
+  chown root:xrouteguard "$ENV_FILE"
+  chmod 0640 "$ENV_FILE"
+  unset ADMIN_PASSWORD
+  log "wrote $ENV_FILE with XR_ADMIN_PASSWORD (first-run admin password preset)"
+fi
+
 if [ ! -f "$ETC_DIR/xrouteguard.toml" ]; then
   EXAMPLE="$(dirname "$0")/xrouteguard.example.toml"
   [ -f "$EXAMPLE" ] || EXAMPLE="/tmp/xrg-example.toml"
@@ -106,6 +123,7 @@ Group=xrouteguard
 ExecStart=$PREFIX/bin/$BIN serve --config $ETC_DIR/xrouteguard.toml
 Restart=on-failure
 RestartSec=5
+EnvironmentFile=-$ENV_FILE
 # Hardening
 NoNewPrivileges=true
 ProtectSystem=strict
@@ -133,8 +151,16 @@ Done. xRouteGuard $VERSION installed.
   API:      http://<host>:8080/api/v1/
   Metrics:  http://<host>:9657/metrics
 
-First login: user 'admin' — password was generated on first start and is in
-  journalctl -u xrouteguard   (or set XR_ADMIN_PASSWORD and restart).
+First login: user 'admin' at http://<host>:8080/ui/
+  - password preset via XR_ADMIN_PASSWORD/--admin-password, or
+  - generated on first start: journalctl -u xrouteguard | grep "generated password"
+
+Managing credentials later:
+  - UI:     account icon (top-right) → change your own password;
+            Admin → Users → 'Reset pw' to reset anyone (admin only)
+  - CLI:    sudo -u xrouteguard $PREFIX/bin/$BIN set-password admin --password 'newpw'
+            (works while the service runs; invalidates that user's sessions)
+  - API:    POST /api/v1/users/{id}/password
 
 Next steps:
   1. Edit $ETC_DIR/xrouteguard.toml — set repo_https_base / repo_rsync_base

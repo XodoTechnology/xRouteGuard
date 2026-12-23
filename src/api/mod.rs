@@ -295,6 +295,7 @@ pub fn router() -> Router<Arc<AppState>> {
         // users
         .route("/api/v1/users", get(list_users).post(create_user))
         .route("/api/v1/users/{id}", delete(delete_user))
+        .route("/api/v1/users/{id}/password", post(change_password))
         // tokens
         .route("/api/v1/tokens", get(list_tokens).post(create_token))
         .route("/api/v1/tokens/{id}", delete(revoke_token))
@@ -1311,6 +1312,68 @@ async fn delete_user(
     }
     state.storage.delete_user(id)?;
     state.audit(None, &user.name, "user.delete", &id.to_string());
+    ok(json!({"ok": true}))
+}
+
+#[derive(Deserialize)]
+struct ChangePasswordBody {
+    /// Required when changing your own password (admins resetting other
+    /// users may omit it).
+    current_password: Option<String>,
+    new_password: String,
+}
+
+/// Change a user's password. Self-service changes always require the
+/// current password (even for admins — prevents a hijacked session from
+/// locking the owner out); admins may reset other users without it.
+/// All sessions for the user are invalidated on success.
+async fn change_password(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Json(body): Json<ChangePasswordBody>,
+) -> ApiResult<Json<Value>> {
+    if user.via_token {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "password changes require a session login",
+        ));
+    }
+    let target = state
+        .storage
+        .get_user(id)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "user not found"))?;
+    let me = state
+        .storage
+        .get_user_by_name(&user.name)?
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "unknown user"))?;
+    let is_self = me.id == id;
+    if !is_self && !user.is_admin() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "admin required"));
+    }
+    if body.new_password.len() < 8 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "new password must be >= 8 chars",
+        ));
+    }
+    if is_self {
+        let current = body.current_password.as_deref().unwrap_or("");
+        if !auth::verify_password(current, &target.password_hash) {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "current password incorrect",
+            ));
+        }
+    }
+    let hash = auth::hash_password(&body.new_password);
+    state.storage.update_user_password(id, &hash)?;
+    state.audit(
+        None,
+        &user.name,
+        "user.password",
+        &format!("changed password for {}", target.username),
+    );
     ok(json!({"ok": true}))
 }
 

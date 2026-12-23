@@ -12,8 +12,17 @@
 <tr>
   <td class="mono">{{ u.id }}</td><td>{{ u.username }}</td><td>{{ u.role }}</td>
   <td class="muted small">{{ u.created }}</td>
-  <td><form class="inline" method="post" action="/ui/admin/users/{{ u.id }}/delete"
-        onsubmit="return confirm('Delete user {{ u.username }}?')"><button class="sm danger">Delete</button></form></td>
+  <td>
+    <form class="inline" method="post" action="/ui/admin/users/{{ u.id }}/password"
+          style="display:flex;gap:6px;align-items:center">
+      <input type="password" name="new_password" placeholder="new pw" required
+             minlength="8" style="max-width:110px;padding:4px 8px;font-size:12px">
+      <button class="sm ghost" type="submit">Reset pw</button>
+    </form>
+    <form class="inline" method="post" action="/ui/admin/users/{{ u.id }}/delete"
+          data-confirm="Delete user {{ u.username }}?"
+          style="margin-top:4px"><button class="sm danger">Delete</button></form>
+  </td>
 </tr>
 {% endfor %}
 </table>
@@ -34,7 +43,7 @@
   <td class="mono">{{ t.id }}</td><td>{{ t.name }}</td><td class="mono">{{ t.prefix }}…</td>
   <td class="muted small">{{ t.created }}</td><td class="muted small">{{ t.last_used }}</td>
   <td><form class="inline" method="post" action="/ui/admin/tokens/{{ t.id }}/revoke"
-        onsubmit="return confirm('Revoke token {{ t.name }}?')"><button class="sm danger">Revoke</button></form></td>
+        data-confirm="Revoke token {{ t.name }}?"><button class="sm danger">Revoke</button></form></td>
 </tr>
 {% else %}
 <tr><td colspan="6" class="muted">No tokens.</td></tr>
@@ -42,6 +51,7 @@
 </table>
 <form method="post" action="/ui/admin/tokens" class="row" style="margin-top:12px">
   <input name="name" type="text" placeholder="token name" required style="max-width:240px">
+  <select name="role" style="max-width:120px"><option value="admin">admin</option><option value="user">user</option></select>
   <button class="sm" type="submit">Create token</button>
 </form>
 <p class="muted small" style="margin-top:8px">The full token is shown once after creation — copy it immediately.</p>

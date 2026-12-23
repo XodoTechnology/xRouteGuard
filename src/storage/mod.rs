@@ -1150,6 +1150,21 @@ impl Storage {
         })
     }
 
+    /// Set a user's password hash and invalidate all their sessions
+    /// (a password change must log out existing sessions).
+    pub fn update_user_password(&self, id: i64, password_hash: &str) -> Result<bool> {
+        self.with_conn(|c| {
+            let n = c.execute(
+                "UPDATE users SET password_hash=?2 WHERE id=?1",
+                params![id, password_hash],
+            )?;
+            if n > 0 {
+                c.execute("DELETE FROM sessions WHERE user_id=?1", params![id])?;
+            }
+            Ok(n > 0)
+        })
+    }
+
     // ================= sessions =================
 
     pub fn create_session(&self, token_hash: &str, user_id: i64, expires_at: i64) -> Result<()> {
