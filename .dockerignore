@@ -2,6 +2,7 @@ target/
 data/
 backups/
 *.toml
+!Cargo.toml
 !xrouteguard.example.toml
 .git/
 .gitignore
